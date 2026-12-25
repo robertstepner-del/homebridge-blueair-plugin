@@ -121,7 +121,7 @@ class UiServer extends HomebridgePluginUiServer {
     // Try to get config from homebridge config.json
     try {
       const allPlatforms = require(this.homebridgeConfigPath).platforms || [];
-      const config = allPlatforms.find((obj) => obj.platform === 'blueair-plugin');
+      const config = allPlatforms.find((obj) => ['blueair-plugin', 'BlueairHomebridgePlugin'].includes(obj.platform));
       if (config?.uiDebug) {
         this.logger.setDebugEnabled(true);
       }

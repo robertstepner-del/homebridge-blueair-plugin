@@ -140,7 +140,9 @@ export const defaultDeviceConfig: DeviceConfig = {
   nightMode: false,
 };
 
-export const PLATFORM_NAME = "blueair-plugin";
+export const PLATFORM_NAME = "BlueairHomebridgePlugin";
+// The platform name before version 1.2.22, except in 1.0.0
+export const FORMER_PLATFORM_NAME = "blueair-plugin";
 export const PLUGIN_NAME = "homebridge-blueair-plugin";
 
 /**

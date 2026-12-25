@@ -1,8 +1,9 @@
 {
-  "pluginAlias": "blueair-plugin",
+  "pluginAlias": "BlueairHomebridgePlugin",
   "pluginType": "platform",
   "customUi": true,
   "singular": true,
+  "dynamicSchemaVersion": 1,
   "headerDisplay": "Use the **Discover Devices** button above to sign in to your BlueAir account and automatically configure your devices. Do not manually fill in these fields.",
   "schema": {
     "type": "object",
