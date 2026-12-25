@@ -16,6 +16,7 @@ import {
   Region,
   defaultConfig,
   defaultDeviceConfig,
+  detectCapabilities,
 } from "./utils";
 import { defaultsDeep } from "lodash";
 import BlueAirAwsApi, {
@@ -90,9 +91,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
         log,
         this.platformConfig.cloudRegion || this.platformConfig.region,
         {
-          ids: this.platformConfig.devices
-            .filter((device) => this.isHumidifierDevice(device, {}))
-            .map(({ id }) => id),
+          isNeeded: this.needsHumidityFeed.bind(this),
           onSample: (id, { value, at }) =>
             this.devices.find((d) => d.id === id)?.updateHumidity(value, at),
         },
@@ -448,6 +447,15 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       this.overduePoll = now + shortest;
     }
     return this.overduePoll - now;
+  }
+
+  private needsHumidityFeed(id: string, state: BlueAirDeviceState): boolean {
+    const deviceConfig = this.platformConfig.devices.find((d) => d.id === id);
+    return (
+      detectCapabilities(state, {}).hasHumidityTarget ||
+      (deviceConfig !== undefined &&
+        this.isHumidifierDevice(deviceConfig, state))
+    );
   }
 
   private isHumidifierDevice(

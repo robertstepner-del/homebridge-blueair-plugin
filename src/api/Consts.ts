@@ -66,6 +66,14 @@ export const LOGIN_REJECTED_DELAY = 30 * 60 * 1000; // wait after the first reje
 export const LOGIN_REJECTED_MAX_DELAY = 6 * 3600 * 1000;
 export const BLUEAIR_API_TIMEOUT = 20 * 1000; // n seconds in milliseconds
 export const MAX_RETRIES = 3;
+export const TELEMETRY_INTERVAL = 5 * 60 * 1000; // the cloud adds readings every five minutes
+export const TELEMETRY_MAX_AGE = 60 * 60 * 1000; // older readings are not current any more
+
+/** One entry for each device. A datapoint is a time and a value per sensor. */
+export type BlueAirTelemetryResponse = {
+  sensors: string[];
+  datapoints: (string | null)[][];
+}[];
 
 export type BlueAirDeviceStatusResponse = {
   deviceInfo: {
@@ -74,11 +82,13 @@ export type BlueAirDeviceStatusResponse = {
       di: {
         name: string;
       };
+      // Sensors by name, and groups that list sensors in "sn"
+      ds?: Record<string, { sn?: string[] }>;
     };
     sensordata: {
       n: string;
       t: number;
-      v: number;
+      v: number | string;
     }[];
     states: {
       n: string;

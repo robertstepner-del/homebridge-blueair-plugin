@@ -28,6 +28,26 @@ const set = (service, type, value) =>
 const cachedAccessory = (name = "Bedroom", id = "device") =>
   new hap.Accessory(name, hap.uuid.generate(id));
 
+test("air quality follows the reading of the same update", async (t) => {
+  const { accessory, poll } = await setup(t, PURIFIER, {
+    sensors: { pm2_5: 5 },
+  });
+  const sensor = accessory.getService(S.AirQualitySensor);
+  assert.equal(await get(sensor, C.AirQuality), C.AirQuality.EXCELLENT);
+
+  await poll({ sensors: { pm2_5: 120 } });
+  assert.equal(sensor.getCharacteristic(C.AirQuality).value, 4);
+  assert.equal(sensor.getCharacteristic(C.PM2_5Density).value, 120);
+
+  // Above the top of the scale is the worst air, not the best
+  await poll({ sensors: { pm2_5: 2000 } });
+  assert.equal(await get(sensor, C.AirQuality), C.AirQuality.POOR);
+  assert.equal(await get(sensor, C.PM2_5Density), 1000);
+
+  await poll({ sensors: { pm2_5: 5 } });
+  assert.equal(await get(sensor, C.AirQuality), C.AirQuality.EXCELLENT);
+});
+
 test("a config without device options gets the defaults", async (t) => {
   const { accessory, poll } = await setup(
     t,

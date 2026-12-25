@@ -1,14 +1,17 @@
 import { Logger } from "homebridge";
-import { detectCapabilities, Region } from "../utils";
+import { Region } from "../utils";
 import GigyaApi, { LoginRejectedError } from "./GigyaApi";
 import {
   BLUEAIR_API_TIMEOUT,
   BlueAirDeviceStatusResponse,
+  BlueAirTelemetryResponse,
   LOGIN_EXPIRATION,
   LOGIN_REJECTED_DELAY,
   LOGIN_REJECTED_MAX_DELAY,
   MAX_RETRIES,
   RELOGIN_MIN_TOKEN_AGE,
+  TELEMETRY_INTERVAL,
+  TELEMETRY_MAX_AGE,
   getAwsConfig,
 } from "./Consts";
 import { Mutex } from "async-mutex";
@@ -93,6 +96,7 @@ export const BlueAirDeviceSensorDataMap: Record<
   pm2_5: "pm2_5",
   t: "temperature",
   tVOC: "voc",
+  voc: "voc",
   co2: "co2",
   no2: "no2",
   o3: "o3",
@@ -118,6 +122,39 @@ class UnauthorizedError extends RefusedError {}
 const isRateLimitBody = (body: string): boolean =>
   /too many calls|rate limit/i.test(body);
 
+type DeviceInfo = BlueAirDeviceStatusResponse["deviceInfo"][number];
+
+/** The known sensors by our names. The cloud sends some values as text. */
+const toReadings = (
+  sensors: [name: string, value: unknown][],
+): BlueAirDeviceSensorData =>
+  Object.fromEntries(
+    sensors
+      .filter(
+        ([name, value]) =>
+          name in BlueAirDeviceSensorDataMap && (value ?? "") !== "",
+      )
+      .map(([name, value]) => [
+        BlueAirDeviceSensorDataMap[name],
+        Number(value),
+      ]),
+  );
+
+/** The readings that a device takes but that its status leaves out. */
+function getMissingSensors({ configuration, sensordata }: DeviceInfo) {
+  const groups = Object.entries(configuration?.ds ?? {});
+  const names = new Set(
+    groups.flatMap(([name, { sn }]) => [name, ...(sn ?? [])]),
+  );
+  return [...names].filter(
+    (name) =>
+      name in BlueAirDeviceSensorDataMap &&
+      // The states hold the fan speed
+      name !== "fsp0" &&
+      !sensordata?.some(({ n }) => n === name),
+  );
+}
+
 export default class BlueAirAwsApi {
   private readonly gigyaApi: GigyaApi;
 
@@ -133,6 +170,16 @@ export default class BlueAirAwsApi {
   private userId: string;
   private blueAirApiUrl: string;
   private readonly humidityFeed?: HumidityFeed;
+  private readonly telemetry = new Map<
+    string,
+    {
+      askedAt: number;
+      failed: boolean;
+      readAt: number;
+      readings: BlueAirDeviceSensorData;
+    }
+  >();
+
   constructor(
     username: string,
     password: string,
@@ -140,7 +187,7 @@ export default class BlueAirAwsApi {
     private readonly logger: Logger,
     cloudRegion: Region = region,
     private readonly humidity?: {
-      ids?: string[];
+      isNeeded: (id: string, state: BlueAirDeviceState) => boolean;
       onSample: (id: string, sample: HumiditySample) => void;
     },
   ) {
@@ -148,6 +195,10 @@ export default class BlueAirAwsApi {
     if (humidity) {
       this.humidityFeed = new HumidityFeed(config.awsRegion, logger);
       this.humidityFeed.onSample = humidity.onSample;
+      // The next API call logs in again and hands the feed new credentials.
+      this.humidityFeed.onAuthStale = () => {
+        this.last_login = 0;
+      };
     }
     this.blueAirApiUrl = `https://${config.restApiId}.execute-api.${config.awsRegion}.${config.awsDomain}/prod/c`;
 
@@ -317,18 +368,9 @@ export default class BlueAirAwsApi {
         // A reply can leave out parts of a device, for example while it is offline
         const deviceName = device.configuration?.di?.name ?? "";
 
-        // Map sensor data using lookup table
-        const sensorData: BlueAirDeviceSensorData = {};
-        for (const sensor of device.sensordata ?? []) {
-          const key = BlueAirDeviceSensorDataMap[sensor.n];
-          if (key) {
-            sensorData[key] = sensor.v;
-          } else {
-            this.logger.debug(
-              `[${deviceName}] Unmapped sensor: ${sensor.n} = ${sensor.v}`,
-            );
-          }
-        }
+        const sensorData = toReadings(
+          (device.sensordata ?? []).map(({ n, v }) => [n, v]),
+        );
 
         // Parse device states - value can be numeric (v) or boolean (vb)
         const state: BlueAirDeviceState = {};
@@ -352,21 +394,86 @@ export default class BlueAirAwsApi {
       },
     );
 
-    if (this.humidityFeed) {
-      const needsHumidity = deviceStatuses.filter(
-        ({ id, state, sensorData }) =>
-          !validHumidity(sensorData.humidity) &&
-          (this.humidity?.ids?.includes(id) ||
-            detectCapabilities(state, sensorData).hasHumidityTarget),
-      );
-      this.humidityFeed.watch(needsHumidity.map(({ id }) => id));
-      for (const device of needsHumidity) {
-        const sample = this.humidityFeed.readSample(device.id);
-        device.sensorData.humidity = sample?.value;
-        device.mqttHumidityAt = sample?.at;
-      }
+    const needsHumidity = deviceStatuses.filter(
+      ({ id, state, sensorData }) =>
+        !validHumidity(sensorData.humidity) &&
+        this.humidity?.isNeeded(id, state),
+    );
+    this.humidityFeed?.watch(needsHumidity.map(({ id }) => id));
+    for (const [i, device] of data.deviceInfo.entries()) {
+      const readings = await this.getTelemetry(device, accountUuid);
+      const status = deviceStatuses[i];
+      // Names the humidity also when it is missing, so that it counts as such
+      status.sensorData = {
+        humidity: undefined,
+        ...readings,
+        ...status.sensorData,
+      };
+    }
+    for (const device of needsHumidity) {
+      // The telemetry is up to five minutes old, the feed five seconds
+      const sample = this.humidityFeed?.readSample(device.id);
+      device.sensorData.humidity = sample?.value ?? device.sensorData.humidity;
+      device.mqttHumidityAt = sample?.at;
     }
     return deviceStatuses;
+  }
+
+  /**
+   * The latest of the five-minute averages that the cloud keeps, for readings
+   * that the status leaves out. Most newer models only report them here.
+   */
+  private async getTelemetry(
+    device: DeviceInfo,
+    accountUuid: string,
+  ): Promise<BlueAirDeviceSensorData> {
+    const sensors = getMissingSensors(device);
+    if (sensors.length === 0) {
+      return {};
+    }
+    const now = Date.now();
+    let known = this.telemetry.get(device.id);
+    if (!known || now - known.askedAt >= TELEMETRY_INTERVAL) {
+      known = {
+        failed: false,
+        readAt: 0,
+        readings: {},
+        ...known,
+        askedAt: now,
+      };
+      this.telemetry.set(device.id, known);
+      const query = new URLSearchParams([
+        ["did", device.id],
+        ["from", `${Math.floor((now - TELEMETRY_MAX_AGE) / 1000)}`],
+        ["to", `${Math.floor(now / 1000)}`],
+        ...sensors.map((name): [string, string] => ["s", name]),
+      ]);
+      try {
+        const [history] = await this.withValidToken(() =>
+          this.apiCall<BlueAirTelemetryResponse>(
+            `/${this.userId || accountUuid}/r/telemetry/5m/historical?${query}`,
+            undefined,
+            "GET",
+          ),
+        );
+        for (const [time, ...values] of history?.datapoints ?? []) {
+          const readAt = Number(time) * 1000;
+          if (readAt >= known.readAt) {
+            known.readAt = readAt;
+            known.readings = toReadings(
+              history.sensors.map((name, i) => [name, values[i]]),
+            );
+          }
+        }
+        known.failed = false;
+      } catch (error) {
+        this.logger[known.failed ? "debug" : "warn"](
+          `[${device.configuration?.di?.name}] Could not get the sensor readings: ${(error as Error).message}`,
+        );
+        known.failed = true;
+      }
+    }
+    return now - known.readAt < TELEMETRY_MAX_AGE ? known.readings : {};
   }
 
   async setDeviceStatus(

@@ -26,10 +26,11 @@ async function advance(t, ms, step = 1000) {
 }
 
 /** A device as the cloud reports it. */
-const record = (id, name, states, sensors = {}) => ({
+const record = (id, name, states, sensors = {}, configuration = {}) => ({
   id,
   configuration: {
     di: { name },
+    ds: configuration.ds,
   },
   sensordata: Object.entries(sensors).map(([n, v]) => ({ n, v })),
   states: Object.entries(states).map(([n, value]) =>
@@ -45,6 +46,7 @@ function fakeCloud(t, { login = {}, states = {}, username = "user-id" } = {}) {
     states,
     online: true,
     sensors: {},
+    telemetryQueries: [],
   };
   const reply = (body, status = 200) =>
     new Response(JSON.stringify(body), { status });
@@ -83,9 +85,19 @@ function fakeCloud(t, { login = {}, states = {}, username = "user-id" } = {}) {
     if (url.pathname.endsWith("/r/initial")) {
       return reply({
         deviceInfo: cloud.deviceInfo ?? [
-          record("device", "Bedroom", cloud.states, cloud.sensors),
+          record(
+            "device",
+            "Bedroom",
+            cloud.states,
+            cloud.sensors,
+            cloud.configuration,
+          ),
         ],
       });
+    }
+    if (url.pathname.endsWith("/r/telemetry/5m/historical")) {
+      cloud.telemetryQueries.push(url.searchParams.getAll("s"));
+      return cloud.telemetry ? reply([cloud.telemetry]) : reply({}, 500);
     }
     if (body?.n && url.pathname.includes("/a/")) {
       cloud.states[body.n] = body.v ?? body.vb;
@@ -172,10 +184,10 @@ async function startPlatform(
  */
 async function setup(t, states, options = {}) {
   const { sensors = {}, config, device, cached } = options;
-  const { deviceInfo } = options;
+  const { deviceInfo, configuration, telemetry } = options;
   useFakeClock(t);
   const cloud = fakeCloud(t, { states: { ...states } });
-  Object.assign(cloud, { sensors, deviceInfo });
+  Object.assign(cloud, { sensors, deviceInfo, configuration, telemetry });
   const started = await startPlatform(config, device, cached);
   const poll = async (changes = {}) => {
     Object.assign(cloud.states, changes.states);

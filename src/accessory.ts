@@ -51,6 +51,7 @@ export class BlueAirAccessory {
 
   // Track last brightness for LED on/off toggle
   private lastBrightness: number;
+  private lastHumidity: number;
 
   // Debouncers for HomeKit slider interactions
   private fanSpeedDebouncer: Debouncer<{
@@ -78,6 +79,13 @@ export class BlueAirAccessory {
     // Initialize last brightness from device state
     this.lastBrightness = this.device.state.brightness || 0;
 
+    // The cache keeps the last reading over a restart
+    const { CurrentRelativeHumidity } = this.platform.Characteristic;
+    const cachedHumidity = this.accessory.services
+      .filter((service) => service.testCharacteristic(CurrentRelativeHumidity))
+      .map((s) => s.getCharacteristic(CurrentRelativeHumidity).value);
+    this.lastHumidity = Number(cachedHumidity.find(Boolean) ?? 0);
+
     // Initialize debouncers
     this.fanSpeedDebouncer = new Debouncer(
       DEBOUNCE_DELAY_MS,
@@ -94,21 +102,12 @@ export class BlueAirAccessory {
       this.device.state,
       this.device.sensorData,
     );
-    this.capabilities.hasHumidity ||= this.supportsLiveHumidity;
     this.logCapabilities();
     this.setupAccessoryInformation();
     this.setupMainService();
     this.setupOptionalServices();
-    if (this.supportsLiveHumidity) {
-      this.updateCurrentHumidity();
-    }
+    this.updateCurrentHumidity();
     this.device.on("stateUpdated", this.updateCharacteristics.bind(this));
-  }
-
-  private get supportsLiveHumidity(): boolean {
-    return (
-      this.deviceType === "humidifier" || this.capabilities.hasHumidityTarget
-    );
   }
 
   // Catches failures of work that runs outside a HomeKit request
@@ -234,10 +233,14 @@ export class BlueAirAccessory {
     this.setupPurifierHumidity();
   }
 
+  /** Add humidity to the purifier's controls, which HomeKit does not list. */
   private setupPurifierHumidity() {
-    // Add humidity to main control screen if available
+    const { CurrentRelativeHumidity } = this.platform.Characteristic;
     if (this.capabilities.hasHumidity) {
-      this.setupHumidityReading(this.service);
+      this.service.addOptionalCharacteristic(CurrentRelativeHumidity);
+      this.service
+        .getCharacteristic(CurrentRelativeHumidity)
+        .onGet(this.getCurrentRelativeHumidity.bind(this));
     }
   }
 
@@ -274,7 +277,9 @@ export class BlueAirAccessory {
   private setupHumidifierCharacteristics(service: Service) {
     this.humidifierService = service;
 
-    this.setupHumidityReading(service);
+    service
+      .getCharacteristic(this.platform.Characteristic.CurrentRelativeHumidity)
+      .onGet(this.getCurrentRelativeHumidity.bind(this));
 
     // RelativeHumidityHumidifierThreshold for target humidity
     service
@@ -491,7 +496,10 @@ export class BlueAirAccessory {
       this.configDev.humiditySensor !== false &&
         (this.capabilities.hasHumidity ||
           this.isCached(S.HumiditySensor, "Humidity")),
-      (svc) => this.setupHumidityReading(svc),
+      (svc) =>
+        svc
+          .getCharacteristic(C.CurrentRelativeHumidity)
+          .onGet(this.getCurrentRelativeHumidity.bind(this)),
     );
 
     // Air quality sensor - only if device has air quality data
@@ -506,15 +514,19 @@ export class BlueAirAccessory {
         svc
           .getCharacteristic(C.AirQuality)
           .onGet(this.getAirQuality.bind(this));
-        svc
-          .getCharacteristic(C.PM2_5Density)
-          .onGet(this.getPM2_5Density.bind(this));
-        svc
-          .getCharacteristic(C.PM10Density)
-          .onGet(this.getPM10Density.bind(this));
-        svc
-          .getCharacteristic(C.VOCDensity)
-          .onGet(this.getVOCDensity.bind(this));
+        for (const [reading, density] of this.getDensities()) {
+          if (this.device.sensorData[reading] !== undefined) {
+            svc
+              .getCharacteristic(density)
+              .onGet(() => this.getDensity(reading));
+          } else if (
+            this.capabilities.hasAirQuality &&
+            svc.testCharacteristic(density)
+          ) {
+            // The device has no such sensor, and a 0 would look like a reading
+            svc.removeCharacteristic(svc.getCharacteristic(density));
+          }
+        }
       },
     );
 
@@ -532,6 +544,15 @@ export class BlueAirAccessory {
           .onSet(this.setGermShield.bind(this));
       },
     );
+  }
+
+  private getDensities() {
+    const C = this.platform.Characteristic;
+    return [
+      ["pm2_5", C.PM2_5Density],
+      ["pm10", C.PM10Density],
+      ["voc", C.VOCDensity],
+    ] as const;
   }
 
   // A sensor added before stays while its reading is missing, as in the first
@@ -618,6 +639,7 @@ export class BlueAirAccessory {
           break;
         case "humidity":
           this.updateCurrentHumidity();
+          this.updateHumidifierState();
           break;
         case "brightness":
           this.lastBrightness =
@@ -669,11 +691,13 @@ export class BlueAirAccessory {
         case "automode":
           this.handleAutomodeChange();
           break;
+        case "wshortage":
         case "wlevel":
           this.humidifierService?.updateCharacteristic(
             C.WaterLevel,
             this.getWaterLevel(),
           );
+          this.updateHumidifierState();
           break;
         default:
           // The name of the target humidity state differs between devices
@@ -682,6 +706,7 @@ export class BlueAirAccessory {
               C.RelativeHumidityHumidifierThreshold,
               this.getTargetRelativeHumidity(),
             );
+            this.updateHumidifierState();
           }
           break;
       }
@@ -728,6 +753,7 @@ export class BlueAirAccessory {
     );
     this.updateOptionalCharacteristic("GermShield", C.On, this.getGermShield());
     this.updateOptionalCharacteristic("NightMode", C.On, this.getNightMode());
+    this.updateHumidifierState();
     this.maybeAutoAdjustFanSpeed();
   }
 
@@ -738,12 +764,16 @@ export class BlueAirAccessory {
         C.TargetAirPurifierState,
         this.getTargetAirPurifierState(),
       );
-    } else {
-      this.service.updateCharacteristic(
-        C.TargetHumidifierDehumidifierState,
-        this.getTargetHumidifierState(),
-      );
     }
+    this.updateHumidifierState();
+  }
+
+  private updateHumidifierState(): void {
+    const C = this.platform.Characteristic;
+    this.humidifierService?.updateCharacteristic(
+      C.CurrentHumidifierDehumidifierState,
+      this.getCurrentHumidifierState(),
+    );
   }
 
   private handleFanspeedChange(): void {
@@ -778,16 +808,9 @@ export class BlueAirAccessory {
       return;
     }
 
-    switch (sensor) {
-      case "pm2_5":
-        aqService.updateCharacteristic(C.PM2_5Density, this.getPM2_5Density());
-        break;
-      case "pm10":
-        aqService.updateCharacteristic(C.PM10Density, this.getPM10Density());
-        break;
-      case "voc":
-        aqService.updateCharacteristic(C.VOCDensity, this.getVOCDensity());
-        break;
+    const density = this.getDensities().find(([reading]) => reading === sensor);
+    if (density) {
+      aqService.updateCharacteristic(density[1], this.getDensity(sensor));
     }
     aqService.updateCharacteristic(C.AirQuality, this.getAirQuality());
   }
@@ -1049,16 +1072,10 @@ export class BlueAirAccessory {
     return Math.max(0, Math.min(100, 100 - usage));
   }
 
-  getPM2_5Density(): CharacteristicValue {
-    return this.device.sensorData.pm2_5 || 0;
-  }
-
-  getPM10Density(): CharacteristicValue {
-    return this.device.sensorData.pm10 || 0;
-  }
-
-  getVOCDensity(): CharacteristicValue {
-    return this.device.sensorData.voc || 0;
+  /** HomeKit accepts densities from 0 to 1000 only. */
+  private getDensity(reading: string): number {
+    const value = Number(this.device.sensorData[reading] ?? 0);
+    return Math.max(0, Math.min(1000, value));
   }
 
   getAirQuality(): CharacteristicValue {
@@ -1129,51 +1146,33 @@ export class BlueAirAccessory {
     return null;
   }
 
-  private setupHumidityReading(service: Service): void {
-    const characteristic = service.getCharacteristic(
-      this.platform.Characteristic.CurrentRelativeHumidity,
-    );
-    characteristic.onGet(this.getCurrentRelativeHumidity.bind(this));
-    if (this.supportsLiveHumidity) {
-      // HAP-NodeJS 0.14 coerces null from onGet to zero or the previous
-      // reading. Return null at the HAP read boundary only when unavailable.
-      const read = characteristic.handleGetRequest.bind(characteristic);
-      characteristic.handleGetRequest = (...args) =>
-        this.getCurrentRelativeHumidity() === null
-          ? Promise.resolve(null)
-          : read(...args);
-    }
-  }
-
   private updateCurrentHumidity(): void {
-    const C = this.platform.Characteristic.CurrentRelativeHumidity;
-    const value = this.getCurrentRelativeHumidity();
-    for (const service of [this.service, this.getOptionalService("Humidity")]) {
-      const characteristic = service?.getCharacteristic(C);
-      if (!characteristic) {
-        continue;
-      }
-      if (value !== null) {
-        characteristic.updateValue(value);
-      } else if (characteristic.value !== null) {
-        // updateValue(null) also substitutes the previous number.
-        const oldValue = characteristic.value;
-        characteristic.value = null;
-        characteristic.emit("change", {
-          oldValue,
-          newValue: null,
-          reason: this.platform.api.hap.ChangeReason.UPDATE,
-        });
+    const C = this.platform.Characteristic;
+    const tile = this.getOptionalService("Humidity");
+    for (const service of [this.service, this.humidifierService, tile]) {
+      if (service?.testCharacteristic(C.CurrentRelativeHumidity)) {
+        service.updateCharacteristic(
+          C.CurrentRelativeHumidity,
+          this.getCurrentRelativeHumidity(),
+        );
       }
     }
+    tile?.updateCharacteristic(
+      C.StatusActive,
+      this.device.humidity !== undefined,
+    );
   }
 
-  getCurrentRelativeHumidity(): number | null {
-    const value = this.device.humidity;
-    if (this.supportsLiveHumidity) {
-      return validHumidity(value) ? value : null;
+  /**
+   * The current humidity, or the last one while a reading is missing. Without a
+   * number here, the Home app shows "No Response" for the whole accessory.
+   */
+  getCurrentRelativeHumidity(): number {
+    const { humidity } = this.device;
+    if (validHumidity(humidity)) {
+      this.lastHumidity = humidity;
     }
-    return Math.max(0, Math.min(100, value || 0));
+    return this.lastHumidity;
   }
 
   /**
@@ -1341,15 +1340,20 @@ export class BlueAirAccessory {
   }
 
   getCurrentHumidifierState(): CharacteristicValue {
-    if (this.device.state.standby === false) {
-      return this.device.state.automode && this.device.state.fanspeed === 0
-        ? this.platform.Characteristic.CurrentHumidifierDehumidifierState.IDLE
-        : this.platform.Characteristic.CurrentHumidifierDehumidifierState
-            .HUMIDIFYING;
+    const C = this.platform.Characteristic;
+    const { state, humidity } = this.device;
+    const { INACTIVE, IDLE, HUMIDIFYING } =
+      C.CurrentHumidifierDehumidifierState;
+    if (this.getActive() !== C.Active.ACTIVE) {
+      return INACTIVE;
     }
-
-    return this.platform.Characteristic.CurrentHumidifierDehumidifierState
-      .INACTIVE;
+    // Outside auto mode, a humidifier runs whatever the target is
+    const isTargetReached =
+      humidity !== undefined && humidity >= this.getTargetRelativeHumidity();
+    const isIdle =
+      this.getWaterLevel() === 0 ||
+      (this.isAutoMode() && (isTargetReached || state.fanspeed === 0));
+    return isIdle ? IDLE : HUMIDIFYING;
   }
 
   getTargetHumidifierState(): CharacteristicValue {
@@ -1366,12 +1370,12 @@ export class BlueAirAccessory {
   }
 
   getWaterLevel(): CharacteristicValue {
-    // Use wlevel from device state if available
-    const wlevel = this.device.state.wlevel;
-    if (typeof wlevel === "number") {
-      return Math.max(0, Math.min(100, wlevel));
+    const { wlevel, wshortage } = this.device.state;
+    if (wshortage === true) {
+      return 0;
     }
-    // Fallback if not available
-    return 100;
+    return typeof wlevel === "number"
+      ? Math.max(0, Math.min(100, wlevel))
+      : 100;
   }
 }

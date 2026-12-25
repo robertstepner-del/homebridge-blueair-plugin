@@ -20,6 +20,10 @@ export const HUMIDITY_TTL = 120_000;
 
 export class HumidityFeed {
   onSample?: (id: string, sample: HumiditySample) => void;
+  // Asks the owner to log in again when the broker keeps refusing the feed.
+  onAuthStale?: () => void;
+  private failedCloses = 0;
+  private lastAuthRequest = -Infinity;
   private subackTimer?: NodeJS.Timeout;
   private client?: MqttClient;
   private timer?: NodeJS.Timeout;
@@ -31,7 +35,8 @@ export class HumidityFeed {
 
   constructor(
     private readonly region: string,
-    private readonly logger: Pick<Logger, "warn">,
+    private readonly logger: Pick<Logger, "warn"> &
+      Partial<Pick<Logger, "info">>,
     private readonly open = connect,
   ) {}
 
@@ -40,6 +45,7 @@ export class HumidityFeed {
       return;
     }
     this.disconnect();
+    this.failedCloses = 0;
     const headers = Object.fromEntries(
       authKeys.map((k) => [k, login[`ba_${k}`]]),
     );
@@ -92,6 +98,7 @@ export class HumidityFeed {
         },
       });
       this.client = client;
+      let subscribedAt: number | undefined;
       const subscribe = () => {
         if (this.client !== client || !client.connected || this.subackTimer) {
           return;
@@ -115,7 +122,14 @@ export class HumidityFeed {
           ) {
             this.warnUnavailable();
           } else {
-            this.warned = false;
+            // Subscribed is not the same as working: wait for a sample.
+            subscribedAt ??= performance.now();
+            if (
+              performance.now() - subscribedAt >= HUMIDITY_TTL &&
+              this.missingSample(topics)
+            ) {
+              this.warnUnavailable();
+            }
           }
         };
         try {
@@ -127,15 +141,29 @@ export class HumidityFeed {
       };
       client.on("connect", subscribe);
       // MQTT.js can close without emitting an error on a rejected WebSocket upgrade.
+      // A short drop is not an outage while the last readings are still fresh.
       client.on("error", () => {
-        if (this.client === client) {
+        if (this.client === client && this.missingSample(topics)) {
           this.warnUnavailable();
         }
       });
       client.on("close", () => {
-        if (this.client === client) {
-          this.clearSubscriptionTimeout();
+        if (this.client !== client) {
+          return;
+        }
+        this.clearSubscriptionTimeout();
+        subscribedAt = undefined;
+        if (this.missingSample(topics)) {
           this.warnUnavailable();
+        }
+        // Retries reuse the same headers, so repeated failures need a new login.
+        if (
+          ++this.failedCloses >= 3 &&
+          performance.now() - this.lastAuthRequest >= 3_600_000
+        ) {
+          this.failedCloses = 0;
+          this.lastAuthRequest = performance.now();
+          this.onAuthStale?.();
         }
       });
       // Renew the device-side streaming TTL.
@@ -160,7 +188,11 @@ export class HumidityFeed {
         if (reading) {
           const sample = { value: reading.v, at: performance.now() };
           this.samples.set(topic, sample);
-          this.warned = false;
+          this.failedCloses = 0;
+          if (this.warned && !this.missingSample(topics)) {
+            this.warned = false;
+            this.logger.info?.("MQTT humidity feed restored.");
+          }
           this.onSample?.(topic.split("/")[1], sample);
         }
       });
@@ -185,6 +217,13 @@ export class HumidityFeed {
     this.headers = undefined;
     this.disconnect();
     this.samples.clear();
+  }
+
+  private missingSample(topics: string[]): boolean {
+    return topics.some((topic) => {
+      const sample = this.samples.get(topic);
+      return !sample || performance.now() - sample.at >= HUMIDITY_TTL;
+    });
   }
 
   private warnUnavailable(): void {
