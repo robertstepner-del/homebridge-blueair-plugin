@@ -99,14 +99,6 @@ export const BlueAirDeviceSensorDataMap: Record<
   nox: "noxDensity",
 };
 
-// Device type constants based on API response
-export const DEVICE_TYPES = {
-  PURIFIER: "purifier",
-  HUMIDIFIER: "humidifier",
-  HEALTH_PROTECT: "healthprotect",
-  DUST_MAGNET: "dustmagnet",
-} as const;
-
 /** Reads the user id that the device endpoints expect from the access token. */
 function getTokenUsername(accessToken: string): string {
   try {

@@ -28,7 +28,6 @@ type PendingChanges = {
 
 interface BlueAirDeviceEvents {
   stateUpdated: (changedStates: Partial<FullBlueAirDeviceState>) => void;
-  update: (newState: BlueAirDeviceStatus) => void;
   setState: (data: {
     id: string;
     name: string;
@@ -77,7 +76,7 @@ export class BlueAirDevice extends EventEmitter {
       ...device.sensorData,
       aqi: undefined,
     };
-    this.sensorData.aqi = this.calculateAqi();
+    this.sensorData.aqi = this.calculateAqi(this.sensorData);
 
     this.mutex = new Mutex();
     this.currentChanges = {
@@ -85,7 +84,6 @@ export class BlueAirDevice extends EventEmitter {
       sensorData: {},
     };
 
-    this.on("update", this.updateState.bind(this));
     this.updateHumidity(device.sensorData.humidity, device.mqttHumidityAt);
   }
 
@@ -150,20 +148,21 @@ export class BlueAirDevice extends EventEmitter {
     };
 
     const release = await this.mutex.acquire();
+    try {
+      const changesToApply = this.currentChanges;
+      this.currentChanges = { state: {}, sensorData: {} };
 
-    const changesToApply = this.currentChanges;
-    this.currentChanges = { state: {}, sensorData: {} };
-
-    if (this.hasChanges(changesToApply)) {
-      this.state = { ...this.state, ...changesToApply.state };
-      this.sensorData = { ...this.sensorData, ...changesToApply.sensorData };
-      this.emit("stateUpdated", {
-        ...changesToApply.state,
-        ...changesToApply.sensorData,
-      });
+      if (this.hasChanges(changesToApply)) {
+        this.state = { ...this.state, ...changesToApply.state };
+        this.sensorData = { ...this.sensorData, ...changesToApply.sensorData };
+        this.emit("stateUpdated", {
+          ...changesToApply.state,
+          ...changesToApply.sensorData,
+        });
+      }
+    } finally {
+      release();
     }
-
-    release();
   }
 
   /**
@@ -178,10 +177,6 @@ export class BlueAirDevice extends EventEmitter {
     force = false,
   ): Promise<boolean> {
     const newState: Partial<BlueAirDeviceState> = { [attribute]: value };
-    // Night mode turns off display brightness
-    if (attribute === "nightmode" && value === true) {
-      newState["brightness"] = 0;
-    }
     // One change at a time, so each "setStateDone" belongs to its own request
     const release = await this.mutex.acquire();
     try {
@@ -211,7 +206,7 @@ export class BlueAirDevice extends EventEmitter {
     return true;
   }
 
-  private async updateState(newState: BlueAirDeviceStatus) {
+  public async updateState(newState: BlueAirDeviceStatus) {
     const changedState: Partial<BlueAirDeviceState> = {};
     const changedSensorData: Partial<BlueAirSensorDataWithAqi> = {};
 
@@ -228,26 +223,35 @@ export class BlueAirDevice extends EventEmitter {
         );
       } else if (this.sensorData[k] !== v) {
         changedSensorData[k] = v;
-        if (k === "pm2_5" || k === "pm10" || k === "voc") {
-          changedSensorData.aqi = this.calculateAqi();
-        }
+      }
+    }
+    if (["pm2_5", "pm10", "voc"].some((key) => key in changedSensorData)) {
+      // Rate the air on the new readings, not on the ones they replace
+      const aqi = this.calculateAqi({
+        ...this.sensorData,
+        ...changedSensorData,
+      });
+      if (aqi !== this.sensorData.aqi) {
+        changedSensorData.aqi = aqi;
       }
     }
     await this.notifyStateUpdate(changedState, changedSensorData);
   }
 
-  private calculateAqi(): number | undefined {
+  private calculateAqi(
+    sensorData: BlueAirDeviceSensorData,
+  ): number | undefined {
     if (
-      this.sensorData.pm2_5 === undefined &&
-      this.sensorData.pm10 === undefined &&
-      this.sensorData.voc === undefined
+      sensorData.pm2_5 === undefined &&
+      sensorData.pm10 === undefined &&
+      sensorData.voc === undefined
     ) {
       return undefined;
     }
 
-    const pm2_5 = Math.round((this.sensorData.pm2_5 || 0) * 10) / 10;
-    const pm10 = this.sensorData.pm10 || 0;
-    const voc = this.sensorData.voc || 0;
+    const pm2_5 = Math.round((sensorData.pm2_5 || 0) * 10) / 10;
+    const pm10 = sensorData.pm10 || 0;
+    const voc = sensorData.voc || 0;
 
     const aqi_pm2_5 = this.calculateAqiForSensor(pm2_5, "PM2_5");
     const aqi_pm10 = this.calculateAqiForSensor(pm10, "PM10");
@@ -258,16 +262,18 @@ export class BlueAirDevice extends EventEmitter {
 
   private calculateAqiForSensor(value: number, sensor: string) {
     const levels = AQI[sensor];
+    // A value between two ranges belongs to the higher one
     for (let i = 0; i < levels.AQI_LO.length; i++) {
-      if (value >= levels.CONC_LO[i] && value <= levels.CONC_HI[i]) {
-        return Math.round(
+      if (value <= levels.CONC_HI[i]) {
+        const aqi =
           ((levels.AQI_HI[i] - levels.AQI_LO[i]) /
             (levels.CONC_HI[i] - levels.CONC_LO[i])) *
             (value - levels.CONC_LO[i]) +
-            levels.AQI_LO[i],
-        );
+          levels.AQI_LO[i];
+        return Math.max(levels.AQI_LO[i], Math.round(aqi));
       }
     }
-    return 0;
+    // Above the scale
+    return levels.AQI_HI[levels.AQI_HI.length - 1];
   }
 }
