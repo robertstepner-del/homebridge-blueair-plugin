@@ -1,10 +1,14 @@
 import { Logger } from "homebridge";
 import { detectCapabilities, Region } from "../utils";
-import GigyaApi from "./GigyaApi";
+import GigyaApi, { LoginRejectedError } from "./GigyaApi";
 import {
   BLUEAIR_API_TIMEOUT,
   BlueAirDeviceStatusResponse,
   LOGIN_EXPIRATION,
+  LOGIN_REJECTED_DELAY,
+  LOGIN_REJECTED_MAX_DELAY,
+  MAX_RETRIES,
+  RELOGIN_MIN_TOKEN_AGE,
   getAwsConfig,
 } from "./Consts";
 import { Mutex } from "async-mutex";
@@ -103,55 +107,117 @@ export const DEVICE_TYPES = {
   DUST_MAGNET: "dustmagnet",
 } as const;
 
+/** Reads the user id that the device endpoints expect from the access token. */
+function getTokenUsername(accessToken: string): string {
+  try {
+    const payload = accessToken.split(".")[1];
+    return JSON.parse(Buffer.from(payload, "base64").toString()).username ?? "";
+  } catch {
+    return "";
+  }
+}
+
+/** The cloud answered and refused the call, so sending it again is no use. */
+class RefusedError extends Error {}
+
+/** The cloud did not accept the access token. */
+class UnauthorizedError extends RefusedError {}
+
+const isRateLimitBody = (body: string): boolean =>
+  /too many calls|rate limit/i.test(body);
+
 export default class BlueAirAwsApi {
   private readonly gigyaApi: GigyaApi;
 
   private last_login: number;
+  private pendingLogin?: Promise<void>;
+  private rejectedLogins = 0;
+  private lastRejection?: LoginRejectedError;
 
   private mutex: Mutex;
 
   private accessToken: string;
+  private idToken: string;
+  private userId: string;
   private blueAirApiUrl: string;
   private readonly humidityFeed?: HumidityFeed;
-
   constructor(
     username: string,
     password: string,
     region: Region,
     private readonly logger: Logger,
+    cloudRegion: Region = region,
     private readonly humidity?: {
       ids?: string[];
       onSample: (id: string, sample: HumiditySample) => void;
     },
   ) {
-    const config = getAwsConfig(region);
+    const config = getAwsConfig(cloudRegion);
     if (humidity) {
       this.humidityFeed = new HumidityFeed(config.awsRegion, logger);
       this.humidityFeed.onSample = humidity.onSample;
     }
-    this.blueAirApiUrl = `https://${config.restApiId}.execute-api.${config.awsRegion}.amazonaws.com/prod/c`;
+    this.blueAirApiUrl = `https://${config.restApiId}.execute-api.${config.awsRegion}.${config.awsDomain}/prod/c`;
 
     this.mutex = new Mutex();
 
     this.logger
       .debug(`Creating BlueAir API instance with config: ${JSON.stringify(config)} and username: ${username}\
-    and region: ${region}`);
+    and region: ${region}, cloud region: ${cloudRegion}`);
 
     this.gigyaApi = new GigyaApi(username, password, region, logger);
 
     this.last_login = 0;
     this.accessToken = "";
+    this.idToken = "";
+    this.userId = "";
   }
 
+  /**
+   * Log in, sharing one attempt between callers. After a rejected login, calls
+   * fail without contacting Blueair until the waiting time is over, because
+   * repeated failed logins lock the account.
+   */
   async login(): Promise<void> {
+    if (this.lastRejection && Date.now() < this.lastRejection.retryAt) {
+      throw this.lastRejection;
+    }
+    this.pendingLogin ??= this.performLogin().finally(() => {
+      this.pendingLogin = undefined;
+    });
+    return this.pendingLogin;
+  }
+
+  private async performLogin(): Promise<void> {
+    try {
+      await this.requestTokens();
+      this.rejectedLogins = 0;
+      this.lastRejection = undefined;
+    } catch (error) {
+      if (error instanceof LoginRejectedError) {
+        const delay = Math.min(
+          LOGIN_REJECTED_DELAY * 2 ** this.rejectedLogins,
+          LOGIN_REJECTED_MAX_DELAY,
+        );
+        this.rejectedLogins++;
+        error.retryAt = Date.now() + delay;
+        this.lastRejection = error;
+      }
+      throw error;
+    }
+  }
+
+  private async requestTokens(): Promise<void> {
     this.logger.debug("Logging in...");
 
     const { token, secret } = await this.gigyaApi.getGigyaSession();
     const { jwt } = await this.gigyaApi.getGigyaJWT(token, secret);
-    const { accessToken } = await this.getAwsAccessToken(jwt);
+    const { accessToken, idToken } = await this.getAwsAccessToken(jwt);
 
     this.last_login = Date.now();
     this.accessToken = accessToken;
+    this.idToken = idToken;
+    this.userId = getTokenUsername(accessToken);
 
     this.logger.debug("Logged in");
   }
@@ -173,10 +239,8 @@ export default class BlueAirAwsApi {
 
     this.logger.debug("Getting devices...");
 
-    const response = await this.apiCall(
-      "/registered-devices",
-      undefined,
-      "GET",
+    const response = await this.withValidToken(() =>
+      this.apiCall("/registered-devices", undefined, "GET"),
     );
 
     if (!response.devices) {
@@ -206,9 +270,11 @@ export default class BlueAirAwsApi {
         include: uuids.map((uuid) => ({ filter: { o: `= ${uuid}` } })),
       },
     };
-    const data = await this.apiCall<BlueAirDeviceStatusResponse>(
-      `/${accountUuid}/r/initial`,
-      body,
+    const data = await this.withValidToken(() =>
+      this.apiCall<BlueAirDeviceStatusResponse>(
+        `/${this.userId || accountUuid}/r/initial`,
+        body,
+      ),
     );
 
     if (!data.deviceInfo) {
@@ -217,7 +283,8 @@ export default class BlueAirAwsApi {
 
     const deviceStatuses: BlueAirDeviceStatus[] = data.deviceInfo.map(
       (device) => {
-        const deviceName = device.configuration.di.name;
+        // A reply can leave out parts of a device, for example while it is offline
+        const deviceName = device.configuration?.di?.name ?? "";
 
         // Map sensor data using lookup table
         const sensorData: BlueAirDeviceSensorData = {};
@@ -234,31 +301,20 @@ export default class BlueAirAwsApi {
 
         // Parse device states - value can be numeric (v) or boolean (vb)
         const state: BlueAirDeviceState = {};
-        for (const s of device.states) {
+        for (const s of device.states ?? []) {
           const value = s.v ?? s.vb;
           if (value !== undefined) {
             state[s.n] = value;
           } else {
-            this.logger.warn(
+            this.logger.debug(
               `getDeviceStatus: unknown state ${JSON.stringify(s)}`,
             );
           }
         }
 
-        // Log all available attributes for debugging - use info level for visibility
-        // this.logger.info(
-        //   `[${device.configuration.di.name}] Available state keys: ${Object.keys(state).join(", ")}`,
-        // );
-        // this.logger.info(
-        //   `[${device.configuration.di.name}] Device state: ${JSON.stringify(state)}`,
-        // );
-        // this.logger.debug(
-        //   `[${device.configuration.di.name}] Sensor data: ${JSON.stringify(sensorData)}`,
-        // );
-
         return {
           id: device.id,
-          name: device.configuration.di.name,
+          name: deviceName,
           sensorData,
           state,
         };
@@ -303,13 +359,15 @@ export default class BlueAirAwsApi {
       throw new Error(`setDeviceStatus: unknown value type ${typeof value}`);
     }
 
-    const response = await this.apiCall(`/${uuid}/a/${state}`, body);
+    const response = await this.withValidToken(() =>
+      this.apiCall(`/${uuid}/a/${state}`, body),
+    );
     this.logger.debug(`setDeviceStatus response: ${JSON.stringify(response)}`);
   }
 
   private async getAwsAccessToken(
     jwt: string,
-  ): Promise<{ accessToken: string }> {
+  ): Promise<{ accessToken: string; idToken: string }> {
     this.logger.debug("Getting AWS access token...");
 
     const response = await this.apiCall("/login", undefined, "POST", {
@@ -318,88 +376,113 @@ export default class BlueAirAwsApi {
     });
 
     if (!response.access_token) {
-      throw new Error("AWS access token missing from login response");
+      // Keep the rate limit wording the platform backs off on, not the body.
+      throw new Error(
+        isRateLimitBody(JSON.stringify(response))
+          ? "API rate limit exceeded during login"
+          : "AWS access token missing from login response",
+      );
     }
 
     this.humidityFeed?.setAuth(response);
     this.logger.debug("AWS access token received");
     return {
       accessToken: response.access_token,
+      idToken: response.id_token ?? jwt,
     };
+  }
+
+  /**
+   * Log in again and repeat the call if the cloud no longer accepts the token.
+   * A token that is still new is not replaced, so that a cloud that keeps
+   * refusing does not cause a login with every call.
+   */
+  private async withValidToken<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (error) {
+      if (
+        !(error instanceof UnauthorizedError) ||
+        Date.now() - this.last_login < RELOGIN_MIN_TOKEN_AGE
+      ) {
+        throw error;
+      }
+      this.logger.debug("Token rejected, logging in again");
+      this.last_login = 0;
+      await this.login();
+      return call();
+    }
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async apiCall<T = any>(
     url: string,
-    data?: string | object,
+    data?: object,
     method = "POST",
     headers?: object,
-    retries = 3,
-    initialRetry = 3,
   ): Promise<T> {
-    const release = await this.mutex.acquire();
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), BLUEAIR_API_TIMEOUT);
-    try {
-      const response = await fetch(`${this.blueAirApiUrl}${url}`, {
-        method: method,
-        headers: {
-          Accept: "*/*",
-          Connection: "keep-alive",
-          "Accept-Encoding": "gzip, deflate, br",
-          Authorization: `Bearer ${this.accessToken}`,
-          idtoken: this.accessToken,
-          ...headers,
-        },
-        body: JSON.stringify(data),
-        signal: controller.signal,
-      });
-      const json = await response.json();
-      if (response.status !== 200) {
-        const errorDetail = url === "/login" ? "" : `, ${JSON.stringify(json)}`;
-        // Check if this is a rate limit error (status 229)
-        if (response.status === 229) {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.mutex.runExclusive(() =>
+          this.send<T>(url, data, method, headers),
+        );
+      } catch (error) {
+        const { name } = error as Error;
+        if (name === "TimeoutError") {
+          // The call can still have gone through
           throw new Error(
-            `RATE_LIMIT:API rate limit exceeded (status ${response.status})${errorDetail}`,
+            `Blueair did not answer within ${BLUEAIR_API_TIMEOUT / 1000} seconds`,
           );
         }
-        throw new Error(
-          `API call error with status ${response.status}: ${response.statusText}${errorDetail}`,
+        if (error instanceof RefusedError || attempt > MAX_RETRIES) {
+          throw error;
+        }
+        this.logger.debug(
+          `API call failed: ${error}. Retrying in ${attempt}s...`,
         );
+        await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
       }
-      return json as T;
-    } catch (error) {
-      const isRateLimit =
-        error instanceof Error && error.message.startsWith("RATE_LIMIT:");
-      const isTimeout = error instanceof Error && error.name === "AbortError";
-      const attemptsMade = initialRetry - retries;
-
-      // Retry if attempts remaining and not a rate limit error
-      if (retries > 0 && !isRateLimit) {
-        const retryDelay = (attemptsMade + 1) * 1000; // Exponential backoff
-        this.logger.debug(`Retrying API call in ${retryDelay}ms...`);
-        await new Promise((resolve) => setTimeout(resolve, retryDelay));
-        return this.apiCall(
-          url,
-          data,
-          method,
-          headers,
-          retries - 1,
-          initialRetry,
-        );
-      }
-
-      // Build appropriate error message
-      const errorMessage = isTimeout
-        ? `API call failed after ${attemptsMade} retries with timeout.`
-        : isRateLimit
-          ? (error as Error).message.replace("RATE_LIMIT:", "")
-          : `API call failed after ${attemptsMade} retries with error: ${error}`;
-
-      throw new Error(errorMessage);
-    } finally {
-      clearTimeout(timeout);
-      release();
     }
+  }
+
+  private async send<T>(
+    url: string,
+    data: object | undefined,
+    method: string,
+    headers?: object,
+  ): Promise<T> {
+    const response = await fetch(`${this.blueAirApiUrl}${url}`, {
+      method: method,
+      headers: {
+        Accept: "*/*",
+        Connection: "keep-alive",
+        "Accept-Encoding": "gzip, deflate, br",
+        Authorization: `Bearer ${this.accessToken}`,
+        idtoken: this.idToken,
+        ...headers,
+      },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(BLUEAIR_API_TIMEOUT),
+    });
+    // An error reply is not always JSON, so read it as text first
+    const text = await response.text();
+    const { status, statusText } = response;
+    if (status === 200) {
+      // The reply to a change can be a bare word
+      return (/^\s*[[{"]/.test(text) ? JSON.parse(text) : text) as T;
+    }
+
+    // The reply to a login can hold credentials
+    const detail = url === "/login" ? "" : `, ${text}`;
+    if ([229, 429].includes(status) || isRateLimitBody(text)) {
+      throw new RefusedError(
+        `API rate limit exceeded (status ${status})${detail}`,
+      );
+    }
+    const message = `API call error with status ${status}: ${statusText}${detail}`;
+    if (status === 401 && url !== "/login") {
+      throw new UnauthorizedError(message);
+    }
+    throw status < 500 ? new RefusedError(message) : new Error(message);
   }
 }

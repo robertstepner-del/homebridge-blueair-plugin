@@ -10,6 +10,8 @@ export type Config = {
   username: string;
   password: string;
   region: Region;
+  // Region of the servers that hold the devices, if it differs from the login region
+  cloudRegion?: Region;
   accountUuid: string;
   verboseLogging: boolean;
   uiDebug: boolean;
@@ -113,7 +115,6 @@ export enum Region {
   EU = "Default (all other regions)",
   AU = "Australia",
   CN = "China",
-  RU = "Russia",
   US = "USA",
 }
 

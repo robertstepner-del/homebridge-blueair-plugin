@@ -41,7 +41,10 @@ function mockClient() {
 function setup(t, open) {
   const warnings = [];
   const logger = { debug() {}, warn: (...args) => warnings.push(args) };
-  const api = new Api("", "", Region.US, logger, { ids: [], onSample() {} });
+  const api = new Api("", "", Region.US, logger, Region.US, {
+    ids: [],
+    onSample() {},
+  });
   const feed = api.humidityFeed;
   t.mock.method(feed, "open", open);
   t.after(() => api.close());
@@ -203,6 +206,7 @@ test("write-triggered reauthentication resumes humidity before a failed status p
     "",
     Region.US,
     { debug() {}, warn: assert.fail },
+    Region.US,
     {
       onSample() {},
     },
@@ -341,7 +345,7 @@ test("Homebridge controls remain usable before, during and after live readings",
   const feed = aws.humidityFeed;
   const client = mockClient();
   t.mock.method(feed, "open", () => client);
-  aws.login = async () => feed.setAuth(login);
+  feed.setAuth(login);
   aws.checkTokenExpiration = async () => {};
   const sensors = [];
   const writes = [];

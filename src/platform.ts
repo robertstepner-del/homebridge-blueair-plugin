@@ -14,8 +14,12 @@ import BlueAirAwsApi, {
   BlueAirDeviceStatus,
   DEVICE_TYPES,
 } from "./api/BlueAirAwsApi";
+import { LoginRejectedError } from "./api/GigyaApi";
 import { BlueAirDevice, BlueAirAccessory } from "./accessory";
 import EventEmitter from "events";
+
+const FIRST_RETRY_DELAY = 10 * 1000;
+const MAX_RETRY_DELAY = 10 * 60 * 1000;
 
 export class BlueAirPlatform
   extends EventEmitter
@@ -34,6 +38,7 @@ export class BlueAirPlatform
 
   private devices: BlueAirDevice[] = [];
   private polling: NodeJS.Timeout | null = null;
+  private failures = 0;
 
   constructor(
     public readonly log: Logger,
@@ -63,6 +68,7 @@ export class BlueAirPlatform
       this.platformConfig.password,
       this.platformConfig.region,
       log,
+      this.platformConfig.cloudRegion || this.platformConfig.region,
       {
         ids: this.platformConfig.devices
           .filter((device) => this.isHumidifierDevice(device))
@@ -80,7 +86,7 @@ export class BlueAirPlatform
       }
     });
 
-    this.api.on("didFinishLaunching", async () => {
+    this.api.on("didFinishLaunching", () => {
       // Skip API initialization if credentials are missing (first-time setup)
       if (
         !this.platformConfig.username ||
@@ -94,12 +100,7 @@ export class BlueAirPlatform
         return;
       }
 
-      await this.getInitialDeviceStates();
-
-      // Add a small delay before starting polling to reduce API pressure
-      setTimeout(() => {
-        this.getValidDevicesStatus();
-      }, 5000); // 5 second delay
+      this.getInitialDeviceStates();
     });
   }
 
@@ -108,8 +109,48 @@ export class BlueAirPlatform
     this.accessories.push(accessory);
   }
 
-  private retryCount = 0;
-  private readonly MAX_RETRY_COUNT = 5;
+  /** Run the task after the delay, instead of any task already waiting. */
+  private schedule(task: () => Promise<void>, delay: number) {
+    this.polling && clearTimeout(this.polling);
+    this.polling = setTimeout(task.bind(this), delay);
+  }
+
+  private retryLater(message: string, error: Error, task: () => Promise<void>) {
+    const delay = this.getRetryDelay(error);
+    this.log.warn(
+      `${message}: ${error.message}. Retrying in ${Math.round(delay / 1000)} seconds...`,
+    );
+    if (error instanceof LoginRejectedError) {
+      this.log.error(
+        `${error.advice}, then restart Homebridge. ` +
+          "Waiting before the next login, because repeated failed logins lock the account.",
+      );
+    }
+    this.log.debug("Error stack:", error.stack);
+    this.schedule(task, delay);
+  }
+
+  private getRetryDelay(error: Error): number {
+    const interval = this.platformConfig.pollingInterval * 1000;
+    if (error instanceof LoginRejectedError) {
+      return Math.max(error.retryAt - Date.now(), interval);
+    }
+
+    this.failures++;
+    if (
+      error.message.includes("rate limit") ||
+      error.message.includes("too many calls")
+    ) {
+      return Math.max(
+        Math.min(interval * 2 ** this.failures, MAX_RETRY_DELAY),
+        interval,
+      );
+    }
+    return Math.min(
+      FIRST_RETRY_DELAY * 2 ** (this.failures - 1),
+      MAX_RETRY_DELAY,
+    );
+  }
 
   async getValidDevicesStatus() {
     this.log.debug("Updating devices states...");
@@ -133,66 +174,26 @@ export class BlueAirPlatform
         blueAirDevice.emit("update", device);
       }
       this.log.debug("Devices states updated!");
-      // Reset retry count on success
-      this.retryCount = 0;
+      this.failures = 0;
     } catch (error) {
-      const err = error as Error;
-      let retryDelay = this.platformConfig.pollingInterval * 1000;
-
-      // Check if this is a rate limit error
-      if (
-        err.message.includes("rate limit") ||
-        err.message.includes("too many calls")
-      ) {
-        this.retryCount++;
-        // Exponential backoff for rate limit: double the interval each time, up to 10 minutes
-        retryDelay = Math.min(
-          this.platformConfig.pollingInterval *
-            1000 *
-            Math.pow(2, this.retryCount),
-          600000, // Max 10 minutes
-        );
-        this.log.warn(
-          `Rate limit exceeded (attempt ${this.retryCount}/${this.MAX_RETRY_COUNT}). ` +
-            `Backing off and retrying in ${Math.round(retryDelay / 1000)} seconds...`,
-        );
-
-        if (this.retryCount >= this.MAX_RETRY_COUNT) {
-          this.log.error(
-            `Rate limit retry limit reached. Please increase the polling interval in your config ` +
-              `(current: ${this.platformConfig.pollingInterval}s, recommended: ${this.platformConfig.pollingInterval * 2}s or more)`,
-          );
-          // Reset counter but keep long delay
-          this.retryCount = 0;
-        }
-      } else {
-        retryDelay = 5000; // 5 seconds for non-rate-limit errors
-        this.log.warn(
-          "Error getting valid devices status: " +
-            err.message +
-            `. Retrying in ${retryDelay / 1000} seconds...`,
-        );
-        this.log.debug("Error stack:", err.stack);
-      }
-
-      this.polling = setTimeout(
-        this.getValidDevicesStatus.bind(this),
-        retryDelay,
+      this.retryLater(
+        "Error getting valid devices status",
+        error as Error,
+        this.getValidDevicesStatus,
       );
       return;
     }
 
     // Schedule next update with normal interval
-    this.polling = setTimeout(
-      this.getValidDevicesStatus.bind(this),
+    this.schedule(
+      this.getValidDevicesStatus,
       this.platformConfig.pollingInterval * 1000,
     );
   }
 
-  async getInitialDeviceStates(retryCount = 0, maxRetries = 5) {
+  async getInitialDeviceStates() {
     this.log.info("Getting initial device states...");
     try {
-      await this.blueAirApi.login();
       let uuids = this.platformConfig.devices.map((device) => device.id);
       const devices = await this.blueAirApi.getDeviceStatus(
         this.platformConfig.accountUuid,
@@ -227,48 +228,15 @@ export class BlueAirPlatform
       }
 
       this.log.info("All configured devices have been added!");
+      this.failures = 0;
+      // Add a small delay before starting polling to reduce API pressure
+      this.schedule(this.getValidDevicesStatus, 5000);
     } catch (error) {
-      const err = error as Error;
-
-      // Check if this is a rate limit error
-      if (
-        err.message.includes("rate limit") ||
-        err.message.includes("too many calls")
-      ) {
-        if (retryCount < maxRetries) {
-          // Exponential backoff: 30s, 60s, 120s, 240s, 480s
-          const retryDelay = 30000 * Math.pow(2, retryCount);
-          this.log.warn(
-            `Rate limit during initialization (attempt ${retryCount + 1}/${maxRetries}). ` +
-              `Retrying in ${retryDelay / 1000} seconds...`,
-          );
-
-          setTimeout(async () => {
-            await this.getInitialDeviceStates(retryCount + 1, maxRetries);
-          }, retryDelay);
-          return;
-        } else {
-          this.log.error(
-            `Failed to initialize devices after ${maxRetries} attempts due to rate limiting. ` +
-              `Please wait a few minutes and restart Homebridge, or increase the polling interval.`,
-          );
-          return;
-        }
-      }
-
-      // For non-rate-limit errors, retry once after 10 seconds
-      if (retryCount === 0) {
-        this.log.error("Error getting initial device states:", err.message);
-        this.log.warn("Retrying in 10 seconds...");
-        setTimeout(async () => {
-          await this.getInitialDeviceStates(1, 1);
-        }, 10000);
-      } else {
-        this.log.error(
-          "Failed to get initial device states after retry:",
-          err.message,
-        );
-      }
+      this.retryLater(
+        "Error getting initial device states",
+        error as Error,
+        this.getInitialDeviceStates,
+      );
     }
   }
 
@@ -309,10 +277,8 @@ export class BlueAirPlatform
         );
       } finally {
         blueAirDevice.emit("setStateDone", success);
-        // Have to clear polling again to avoid conflicts
-        this.polling && clearTimeout(this.polling);
-        this.polling = setTimeout(
-          this.getValidDevicesStatus.bind(this),
+        this.schedule(
+          this.getValidDevicesStatus,
           this.platformConfig.pollingInterval * 1000,
         );
       }

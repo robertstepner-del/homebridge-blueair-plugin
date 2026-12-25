@@ -170,31 +170,45 @@ export class BlueAirDevice extends EventEmitter {
    * Request a state change on the device.
    * Emits "setState" event for the platform to handle the API call.
    * Waits for "setStateDone" before updating local state.
+   * Resolves to false if the change could not be made.
    */
-  public async setState(attribute: string, value: number | boolean) {
-    // Skip if value is unchanged
-    if (attribute in this.state && this.state[attribute] === value) {
-      return;
+  public async setState(
+    attribute: string,
+    value: number | boolean,
+    force = false,
+  ): Promise<boolean> {
+    const newState: Partial<BlueAirDeviceState> = { [attribute]: value };
+    // Night mode turns off display brightness
+    if (attribute === "nightmode" && value === true) {
+      newState["brightness"] = 0;
+    }
+    // One change at a time, so each "setStateDone" belongs to its own request
+    const release = await this.mutex.acquire();
+    try {
+      // Skip if value is unchanged
+      if (this.state[attribute] === value && !force) {
+        return true;
+      }
+
+      const success = await new Promise<boolean>((resolve) => {
+        this.once("setStateDone", resolve);
+        this.emit("setState", {
+          id: this.id,
+          name: this.name,
+          attribute,
+          value,
+        });
+      });
+      if (!success) {
+        return false;
+      }
+      this.state = { ...this.state, ...newState };
+    } finally {
+      release();
     }
 
-    this.emit("setState", { id: this.id, name: this.name, attribute, value });
-
-    const release = await this.mutex.acquire();
-
-    return new Promise<void>((resolve) => {
-      this.once("setStateDone", async (success) => {
-        release();
-        if (success) {
-          const newState: Partial<BlueAirDeviceState> = { [attribute]: value };
-          // Night mode turns off display brightness
-          if (attribute === "nightmode" && value === true) {
-            newState["brightness"] = 0;
-          }
-          await this.notifyStateUpdate(newState);
-        }
-        resolve();
-      });
-    });
+    await this.notifyStateUpdate(newState);
+    return true;
   }
 
   private async updateState(newState: BlueAirDeviceStatus) {
