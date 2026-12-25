@@ -207,6 +207,20 @@ test("a wick shows the life it has left", async (t) => {
   assert.equal(wick.getCharacteristic(C.FilterChangeIndication).value, 1);
 });
 
+test("a combo device has a filter and a wick", async (t) => {
+  const { accessory } = await setup(t, {
+    standby: false,
+    mode: 1,
+    hummode: true,
+    filterusage: 10,
+    wickusage: 60,
+  });
+  const lives = accessory.services
+    .filter(({ UUID }) => UUID === S.FilterMaintenance.UUID)
+    .map((service) => get(service, C.FilterLifeLevel));
+  assert.deepEqual(await Promise.all(lives), [90, 40]);
+});
+
 test("an empty tank shows as no water and not humidifying", async (t) => {
   const { accessory, poll } = await setup(t, {
     standby: false,

@@ -149,7 +149,7 @@
             },
             "nightMode": {
               "title": "Night Mode",
-              "description": "Toggles if the night mode switch service is created with the accessory.",
+              "description": "Toggles if the night mode switch service is created with the accessory. (Combined purifier and humidifier devices only)",
               "type": "boolean"
             }
           }

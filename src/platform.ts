@@ -25,6 +25,7 @@ import BlueAirAwsApi, {
 } from "./api/BlueAirAwsApi";
 import { LoginRejectedError } from "./api/GigyaApi";
 import { BlueAirDevice, BlueAirAccessory } from "./accessory";
+import { getModeControls } from "./modes";
 
 const FIRST_RETRY_DELAY = 10 * 1000;
 const MAX_RETRY_DELAY = 10 * 60 * 1000;
@@ -371,8 +372,15 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       (accessory) => accessory.UUID === uuid,
     );
 
-    const isHumidifier = this.isHumidifierDevice(deviceConfig, device.state);
-    const deviceType = isHumidifier ? "Humidifier" : "Air Purifier";
+    // Combo devices are purifiers with an added humidifier.
+    const isCombo = getModeControls(device.state).humidifier !== undefined;
+    const isHumidifier =
+      !isCombo && this.isHumidifierDevice(deviceConfig, device.state);
+    const deviceType = isCombo
+      ? "Air Purifier and Humidifier"
+      : isHumidifier
+        ? "Humidifier"
+        : "Air Purifier";
     this.log.info(
       `[${device.name}] Type: ${deviceType}, Model: ${deviceConfig.model || "Unknown"}`,
     );

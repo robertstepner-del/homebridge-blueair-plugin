@@ -110,6 +110,9 @@ export class BlueAirAccessory {
     this.logCapabilities();
     this.setupAccessoryInformation();
     this.setupMainService();
+    if (this.modes.humidifier) {
+      this.setupComboHumidifierService();
+    }
     this.setupOptionalServices();
     this.updateCurrentHumidity();
     this.device.on("stateUpdated", this.updateCharacteristics.bind(this));
@@ -213,9 +216,11 @@ export class BlueAirAccessory {
 
   private setupAirPurifierService() {
     // A device that was set up as a humidifier before keeps those services in
-    // the cache
-    this.removeCachedService(this.platform.Service.HumidifierDehumidifier);
-    this.removeCachedService(this.platform.Service.Fanv2);
+    // the cache. Combo devices handle theirs in setupComboHumidifierService.
+    if (!this.modes.humidifier) {
+      this.removeCachedService(this.platform.Service.HumidifierDehumidifier);
+      this.removeCachedService(this.platform.Service.Fanv2);
+    }
 
     this.service =
       this.accessory.getService(this.platform.Service.AirPurifier) ||
@@ -279,6 +284,46 @@ export class BlueAirAccessory {
     }
   }
 
+  /**
+   * Setup the humidifier that a combo device has next to its purifier
+   */
+  private setupComboHumidifierService() {
+    const C = this.platform.Characteristic;
+    const S = this.platform.Service;
+    const name = `${this.configDev.name} Humidifier`;
+
+    // A device cached as a humidifier only has a humidifier with its own fan
+    // speed and child lock. The purifier has those now, so start over.
+    const cached = this.accessory.getService(S.HumidifierDehumidifier);
+    if (cached && !cached.subtype) {
+      this.accessory.removeService(cached);
+    }
+    this.removeCachedService(S.Fanv2);
+
+    const service =
+      this.accessory.getServiceById(S.HumidifierDehumidifier, "Humidifier") ||
+      this.accessory.addService(S.HumidifierDehumidifier, name, "Humidifier");
+    service.setCharacteristic(C.Name, name);
+
+    service
+      .getCharacteristic(C.Active)
+      .onGet(this.getComboHumidifierActive.bind(this))
+      .onSet(this.setComboHumidifierActive.bind(this));
+
+    this.setupHumidifierCharacteristics(service);
+
+    if ("wickusage" in this.device.state) {
+      const wick =
+        this.accessory.getServiceById(S.FilterMaintenance, "Wick") ||
+        this.accessory.addService(S.FilterMaintenance, `${name} Wick`, "Wick");
+      this.setupFilter(wick, "wickusage");
+      service.addLinkedService(wick);
+    }
+  }
+
+  /**
+   * Setup characteristics common to humidifiers and combo devices
+   */
   private setupHumidifierCharacteristics(service: Service) {
     this.humidifierService = service;
 
@@ -484,13 +529,19 @@ export class BlueAirAccessory {
       },
     );
 
-    // Night mode switch removed - night mode is triggered automatically when fan speed is low
+    // Night mode switch - only for combo devices. On other devices night mode is
+    // triggered automatically when fan speed is low.
     this.setupOptionalService(
       S.Switch,
       "NightMode",
       "Night Mode",
-      false, // Always remove
-      () => {},
+      this.modes.humidifier !== undefined && this.configDev.nightMode === true,
+      (svc) => {
+        svc
+          .getCharacteristic(C.On)
+          .onGet(this.getNightMode.bind(this))
+          .onSet(this.setNightMode.bind(this));
+      },
     );
 
     // Humidity sensor - only if device has humidity data
@@ -700,7 +751,10 @@ export class BlueAirAccessory {
         case "apsubmode":
         case "heatsubmode":
         case "coolsubmode":
+        case "mode":
+        case "hummode":
         case "mainmode":
+        case "humsubmode":
           this.handleModeChange();
           break;
         case "wshortage":
@@ -783,6 +837,12 @@ export class BlueAirAccessory {
 
   private updateHumidifierState(): void {
     const C = this.platform.Characteristic;
+    if (this.modes.humidifier) {
+      this.humidifierService?.updateCharacteristic(
+        C.Active,
+        this.getComboHumidifierActive(),
+      );
+    }
     this.humidifierService?.updateCharacteristic(
       C.CurrentHumidifierDehumidifierState,
       this.getCurrentHumidifierState(),
@@ -962,11 +1022,48 @@ export class BlueAirAccessory {
     return this.modes.isNight(this.device.state);
   }
 
+  async setNightMode(value: CharacteristicValue) {
+    this.platform.log.info(
+      `[${this.device.name}] HomeKit → setNightMode: ${value ? "ON" : "OFF"}`,
+    );
+    this.cancelFanSpeedChange();
+    const { state } = this.device;
+    if (value) {
+      await this.applyWrites([
+        { attribute: "standby", value: false },
+        ...this.modes.setNight(state),
+      ]);
+    } else if (this.modes.isNight(state)) {
+      await this.applyWrites(this.modes.setManual(state));
+    }
+  }
+
+  // Combo purifier and humidifier specific
+
   /** Send the changes in order, stopping at the first one that fails. */
   private async applyWrites(writes: StateWrite[]): Promise<void> {
-    for (const { attribute, value } of writes) {
-      await this.write(attribute, value);
+    for (const { attribute, value, force } of writes) {
+      await this.write(attribute, value, force);
     }
+  }
+
+  getComboHumidifierActive(): CharacteristicValue {
+    return this.device.state.standby === false &&
+      this.modes.humidifier?.isOn(this.device.state)
+      ? this.platform.Characteristic.Active.ACTIVE
+      : this.platform.Characteristic.Active.INACTIVE;
+  }
+
+  async setComboHumidifierActive(value: CharacteristicValue) {
+    const isActive = value === this.platform.Characteristic.Active.ACTIVE;
+    this.platform.log.info(
+      `[${this.device.name}] HomeKit → setHumidifierActive: ${isActive ? "ON" : "OFF"}`,
+    );
+    // Turning the humidifier off leaves the purifier running
+    await this.applyWrites([
+      ...(isActive ? [{ attribute: "standby", value: false }] : []),
+      ...this.modes.humidifier!.set(isActive),
+    ]);
   }
 
   // Air Purifier specific
@@ -1254,6 +1351,16 @@ export class BlueAirAccessory {
 
   /** Debounced execution for target humidity changes */
   private async executeHumidityChange(valueToSet: number): Promise<void> {
+    if (this.modes.humidifier) {
+      // Auto mode is shared with the purifier, so only change the target
+      this.platform.log.info(
+        `[${this.device.name}] HomeKit → setTargetHumidity: ${valueToSet}%`,
+      );
+      if (!(await this.device.setState("autorh", valueToSet))) {
+        this.showTargetHumidity();
+      }
+      return;
+    }
     this.cancelFanSpeedChange();
     this.platform.log.info(
       `[${this.device.name}] HomeKit → setTargetHumidity: ${valueToSet}% - enabling auto mode`,
@@ -1291,15 +1398,20 @@ export class BlueAirAccessory {
     const { state, humidity } = this.device;
     const { INACTIVE, IDLE, HUMIDIFYING } =
       C.CurrentHumidifierDehumidifierState;
-    if (this.getActive() !== C.Active.ACTIVE) {
+    const isActive = this.modes.humidifier
+      ? this.getComboHumidifierActive()
+      : this.getActive();
+    if (isActive !== C.Active.ACTIVE) {
       return INACTIVE;
     }
     // Outside auto mode, a humidifier runs whatever the target is
+    const followsTarget = !!this.modes.humidifier || this.isAutoMode();
     const isTargetReached =
       humidity !== undefined && humidity >= this.getTargetRelativeHumidity();
     const isIdle =
       this.getWaterLevel() === 0 ||
-      (this.isAutoMode() && (isTargetReached || state.fanspeed === 0));
+      (followsTarget && isTargetReached) ||
+      (this.isAutoMode() && state.fanspeed === 0);
     return isIdle ? IDLE : HUMIDIFYING;
   }
 
