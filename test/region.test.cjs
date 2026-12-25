@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { fakeCloud, startPlatform } = require("./helpers.cjs");
+const Api = require("../dist/api/BlueAirAwsApi").default;
 
 const US_CLOUD = "on1keymlmh.execute-api.us-east-2.amazonaws.com";
 const EU_CLOUD = "hkgmr8v960.execute-api.eu-west-1.amazonaws.com";
@@ -53,4 +54,61 @@ test("China has its own hosts", async (t) => {
     "accounts.cn1.sapcdm.cn",
     "ftbkyp79si.execute-api.cn-north-1.amazonaws.com.cn",
   ]);
+});
+
+const REJECTED = { errorCode: 403042, errorMessage: "Invalid LoginID" };
+const LOCKED = { errorCode: 403120, errorMessage: "Account locked" };
+const OK = {};
+
+/** Searches with a login reply for each region: USA, Europe, Australia. */
+async function findRegion(t, logins, devices = {}) {
+  const cloud = fakeCloud(t, { states });
+  const cloudFetch = globalThis.fetch;
+  const regions = ["us1", "eu1", "au1"];
+  let region;
+  t.mock.method(globalThis, "fetch", async (address, options) => {
+    const { host, pathname } = new URL(address);
+    if (pathname === "/accounts.login") {
+      region = regions.indexOf(host.split(".")[1]);
+      cloud.login = logins[region];
+    }
+    return pathname.endsWith("/registered-devices")
+      ? devices[region] ??
+          Response.json({ devices: [{ name: "account", uuid: "device" }] })
+      : cloudFetch(address, options);
+  });
+  const logger = { debug() {}, warn() {} };
+  const search = Api.findRegion("user@example.com", "password", logger);
+  const result = await search.catch((error) => error);
+  return { result, logins: cloud.count("/accounts.login") };
+}
+
+test("the search finds the region that has the devices", async (t) => {
+  const none = () => Response.json({ devices: [] });
+  const refused = () => new Response("{}", { status: 403 });
+  for (const [logins, devices, region, count] of [
+    [[OK], {}, "USA", 1],
+    [[REJECTED, OK], {}, "Default (all other regions)", 2],
+    [[OK, OK], { 0: none() }, "Default (all other regions)", 2],
+    [[OK, REJECTED, OK], { 0: refused() }, "Australia", 3],
+  ]) {
+    await t.test(`${region} after ${count} logins`, async (t) => {
+      const found = await findRegion(t, logins, devices);
+      assert.equal(found.result.region, region);
+      assert.equal(found.result.devices[0].uuid, "device");
+      assert.equal(found.logins, count);
+    });
+  }
+});
+
+test("a search that finds nothing logs in once in each region", async (t) => {
+  const { result, logins } = await findRegion(t, Array(3).fill(REJECTED));
+  assert.match(result.message, /do not know this username and password/);
+  assert.equal(logins, 3);
+});
+
+test("the search stops at a locked account", async (t) => {
+  const { result, logins } = await findRegion(t, [LOCKED, OK, OK]);
+  assert.match(result.message, /Account locked/);
+  assert.equal(logins, 1);
 });

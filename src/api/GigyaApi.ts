@@ -4,6 +4,7 @@ import { Region } from "../utils";
 
 // Blueair now requires a name on accounts, which older accounts can lack
 const PENDING_REGISTRATION = 206001;
+const INVALID_LOGIN = 403042;
 
 /**
  * The login service answered and refused the login, for example because of a
@@ -14,9 +15,13 @@ export class LoginRejectedError extends Error {
   public retryAt = 0;
   public readonly advice: string;
 
+  /** The region has no such account, or the password is wrong. */
+  public readonly isUnknownLogin: boolean;
+
   constructor(code: number, reason: string) {
     super(`Blueair rejected the login: ${reason} (code ${code})`);
     this.name = "LoginRejectedError";
+    this.isUnknownLogin = code === INVALID_LOGIN;
     this.advice =
       code === PENDING_REGISTRATION
         ? "The password is not the problem: Blueair wants this account to be completed first. " +

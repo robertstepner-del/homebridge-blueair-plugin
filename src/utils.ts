@@ -17,14 +17,6 @@ export type Config = {
   uiDebug: boolean;
   pollingInterval: number;
   devices: DeviceConfig[];
-  discoveredDevices?: DiscoveredDevice[];
-};
-
-export type DiscoveredDevice = {
-  uuid: string;
-  name: string;
-  type: string;
-  mac: string;
 };
 
 /**
@@ -139,12 +131,12 @@ export const defaultDeviceConfig: DeviceConfig = {
   showFanTile: true,
   defaultTargetHumidity: 60,
   led: true,
-  nightLight: false,
+  nightLight: true,
   airQualitySensor: true,
   co2Sensor: true,
   temperatureSensor: true,
   humiditySensor: true,
-  germShield: false,
+  germShield: true,
   nightMode: false,
 };
 

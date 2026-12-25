@@ -83,6 +83,11 @@
               "title": "Serial Number",
               "type": "string"
             },
+            "room": {
+              "title": "Room",
+              "description": "Added to the accessory name, for example 'Humidifier Bedroom'.",
+              "type": "string"
+            },
             "showFanTile": {
               "title": "Show Fan Tile",
               "description": "Adds a separate Fan control tile for better visibility in Home app (Humidifiers).",
@@ -110,6 +115,11 @@
             "led": {
               "title": "LED",
               "description": "Toggles if the LED switch service is created with the accessory.",
+              "type": "boolean"
+            },
+            "nightLight": {
+              "title": "Night Light",
+              "description": "Toggles if the night light service is created with the accessory.",
               "type": "boolean"
             },
             "airQualitySensor": {
@@ -167,13 +177,16 @@
             "devices[].name",
             "devices[].model",
             "devices[].serialNumber",
+            "devices[].room",
             "devices[].showFanTile",
             "devices[].defaultTargetHumidity",
             "devices[].targetHumidityAttribute",
             "devices[].filterChangeLevel",
             "devices[].led",
+            "devices[].nightLight",
             "devices[].airQualitySensor",
             "devices[].temperatureSensor",
+            "devices[].humiditySensor",
             "devices[].germShield",
             "devices[].nightMode"
           ]

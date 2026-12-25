@@ -174,6 +174,45 @@ export default class BlueAirAwsApi {
   }
 
   /**
+   * Find the region that has the account and its devices, for the settings
+   * screen. Logs in once in each region at most, because failed logins lock the
+   * account. China is left out, as it is a separate service.
+   */
+  static async findRegion(username: string, password: string, logger: Logger) {
+    let signedIn: Region | undefined;
+    for (const region of [Region.US, Region.EU, Region.AU]) {
+      const api = new BlueAirAwsApi(username, password, region, logger);
+      try {
+        await api.login();
+        signedIn ??= region;
+        const devices = await api.getDevices();
+        if (devices.length > 0) {
+          const ids = devices.map(({ uuid }) => uuid);
+          await api.getDeviceStatus(devices[0].name, ids);
+          return { api, region, devices };
+        }
+      } catch (error) {
+        const isOtherRegion =
+          error instanceof LoginRejectedError
+            ? error.isUnknownLogin
+            : error instanceof RefusedError && !isRateLimitBody(error.message);
+        if (!isOtherRegion) {
+          throw error;
+        }
+        if (error instanceof RefusedError) {
+          signedIn ??= region;
+        }
+      }
+      logger.debug(`No devices for this account in region ${region}`);
+    }
+    throw new Error(
+      signedIn
+        ? `The login works in region ${signedIn}, but no devices were found. Pick that region and set the Device Region`
+        : "USA, Europe and Australia do not know this username and password. Check them, or pick the region by hand",
+    );
+  }
+
+  /**
    * Log in, sharing one attempt between callers. After a rejected login, calls
    * fail without contacting Blueair until the waiting time is over, because
    * repeated failed logins lock the account.
