@@ -39,6 +39,7 @@ async function start(t, states = {}, options = {}) {
     night: tile("Night Mode", S.Fanv2),
     nightLight: tile("Night Light", S.Lightbulb),
     display: tile("Display", S.Lightbulb),
+    tank: tile("Water Tank", S.ContactSensor),
   };
 }
 
@@ -54,6 +55,35 @@ test("a humidifier has its extra controls as tiles of their own", async (t) => {
   }
   await set(nightLight, C.On, true);
   assert.equal(await get(nightLight, C.Brightness), 66);
+});
+
+test("a night light level that rounds to off shows as off", async (t) => {
+  const { nightLight } = await start(t);
+  await set(nightLight, C.Brightness, 10);
+  await advance(t, 1000);
+  assert.equal(nightLight.getCharacteristic(C.On).value, false);
+  assert.equal(nightLight.getCharacteristic(C.Brightness).value, 0);
+});
+
+test("a night mode that fails half way is not left for auto later", async (t) => {
+  const { accessory, cloud, night, poll } = await start(t, { automode: true });
+  const fetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const isNight = options.body && JSON.parse(options.body).n === "nightmode";
+    return isNight ? new Response("{}", { status: 400 }) : fetch(url, options);
+  });
+  await assert.rejects(set(night, C.Active, ON));
+  assert.equal(cloud.states.automode, false);
+  assert.ok(!accessory.context.resumeAuto);
+  await poll({ states: { nightmode: true } });
+  assert.equal(night.getCharacteristic(C.Active).value, ON);
+});
+
+test("a scene with auto on and night mode off ends in auto", async (t) => {
+  const { auto, night, cloud } = await start(t, { nightmode: true });
+  await Promise.all([set(auto, C.Active, ON), set(night, C.Active, OFF)]);
+  assert.equal(cloud.states.automode, true);
+  assert.equal(cloud.states.nightmode, false);
 });
 
 test("a purifier has no tiles", async (t) => {
@@ -178,6 +208,40 @@ test("a tile shows an error if the change does not reach the device", async (t) 
   assert.equal(await get(auto, C.Active), ON);
 });
 
+test("the water tank sensor is open while the tank is empty", async (t) => {
+  const device = { showWaterTankTile: true };
+  const { CONTACT_DETECTED: CLOSED, CONTACT_NOT_DETECTED: OPEN } =
+    C.ContactSensorState;
+  for (const [name, states, filled, empty] of [
+    ["water level", {}, { wlevel: 10 }, { wlevel: 0 }],
+    [
+      "shortage flag",
+      { wlevel: undefined, wshortage: false },
+      { wshortage: false },
+      { wshortage: true },
+    ],
+    [
+      "2-in-1",
+      { automode: undefined, mode: 1, hummode: true },
+      { wlevel: 10 },
+      { wlevel: 0 },
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      const { tank, poll } = await start(t, states, { device });
+      const shown = () => tank.getCharacteristic(C.ContactSensorState).value;
+      assert.equal(await get(tank, C.ContactSensorState), CLOSED);
+      await poll({ states: empty });
+      assert.equal(shown(), OPEN);
+      await poll({ states: filled });
+      assert.equal(shown(), CLOSED);
+    });
+  }
+  await t.test("off by default", async (t) => {
+    assert.equal((await start(t)).tank, undefined);
+  });
+});
+
 test("changes made on the device reach the tiles", async (t) => {
   const { auto, night, humidifier, poll } = await start(t);
   await poll({ states: { automode: true } });
@@ -195,7 +259,13 @@ test("cached tiles are kept, and removed once they are not used", async (t) => {
   for (const [name, states, device, removed, added = []] of [
     ["kept without their state", { nlbrightness: undefined }, {}, []],
     ["switched off", {}, { showAutoTile: false }, ["Auto Bedroom"]],
-    ["a 2-in-1", combo, {}, ["Auto Bedroom"], ["Humidifier Bedroom"]],
+    [
+      "a 2-in-1",
+      combo,
+      {},
+      ["Auto Bedroom", "Night Light Bedroom"],
+      ["Humidifier Bedroom", "DermaSense Bedroom", "Mood Light Bedroom"],
+    ],
     ["device removed", {}, { id: "other" }, all],
   ]) {
     await t.test(name, async (t) => {

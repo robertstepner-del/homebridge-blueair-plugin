@@ -15,8 +15,11 @@ export type TileKind =
   | "Humidifier"
   | "Auto"
   | "NightMode"
+  | "DermaSense"
   | "NightLight"
-  | "Display";
+  | "MoodLight"
+  | "Display"
+  | "WaterTank";
 
 /** "combo" is a 2-in-1, which purifies and humidifies at the same time. */
 export type TiledDevice = "humidifier" | "combo";
@@ -56,11 +59,26 @@ const TILES: TileDefinition[] = [
     isEnabled: (config) => config.showNightModeTile !== false,
   },
   {
+    kind: "DermaSense",
+    name: "DermaSense",
+    devices: ["combo"],
+    isSupported: () => true,
+    isEnabled: (config) => config.showDermaSenseTile !== false,
+  },
+  {
     kind: "NightLight",
     name: "Night Light",
-    devices: ["humidifier", "combo"],
+    devices: ["humidifier"],
     isSupported: (state) => "nlbrightness" in state,
     isEnabled: (config) => config.showNightLightTile !== false,
+  },
+  {
+    // The same state as the night light of a humidifier
+    kind: "MoodLight",
+    name: "Mood Light",
+    devices: ["combo"],
+    isSupported: (state) => "nlbrightness" in state,
+    isEnabled: (config) => config.showMoodLightTile !== false,
   },
   {
     kind: "Display",
@@ -68,6 +86,13 @@ const TILES: TileDefinition[] = [
     devices: ["humidifier"],
     isSupported: (state) => "brightness" in state,
     isEnabled: (config) => config.showDisplayTile === true,
+  },
+  {
+    kind: "WaterTank",
+    name: "Water Tank",
+    devices: ["humidifier", "combo"],
+    isSupported: (state) => "wlevel" in state || "wshortage" in state,
+    isEnabled: (config) => config.showWaterTankTile === true,
   },
 ];
 

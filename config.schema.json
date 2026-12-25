@@ -105,15 +105,33 @@
               "type": "boolean",
               "default": true
             },
+            "showDermaSenseTile": {
+              "title": "Show DermaSense Tile",
+              "description": "Adds DermaSense as its own on/off tile in the Home app. It is a fan to HomeKit, like Night Mode (2-in-1s).",
+              "type": "boolean",
+              "default": true
+            },
             "showNightLightTile": {
               "title": "Show Night Light Tile",
-              "description": "Adds the night light as its own tile in the Home app (Humidifiers and 2-in-1s).",
+              "description": "Adds the night light as its own tile in the Home app (Humidifiers).",
+              "type": "boolean",
+              "default": true
+            },
+            "showMoodLightTile": {
+              "title": "Show Mood Light Tile",
+              "description": "Adds the mood light as its own tile in the Home app (2-in-1s).",
               "type": "boolean",
               "default": true
             },
             "showDisplayTile": {
               "title": "Show Display Tile",
               "description": "Adds the display brightness as its own light tile. Home counts it as a light, so 'lights off' turns it off too (Humidifiers).",
+              "type": "boolean",
+              "default": false
+            },
+            "showWaterTankTile": {
+              "title": "Show Water Tank Tile",
+              "description": "Adds a sensor for the water tank. HomeKit has no sensor for water, so it is a contact sensor: open is empty, closed is filled (Humidifiers and 2-in-1s).",
               "type": "boolean",
               "default": false
             },
@@ -199,8 +217,11 @@
             "devices[].showFanTile",
             "devices[].showAutoTile",
             "devices[].showNightModeTile",
+            "devices[].showDermaSenseTile",
             "devices[].showNightLightTile",
+            "devices[].showMoodLightTile",
             "devices[].showDisplayTile",
+            "devices[].showWaterTankTile",
             "devices[].defaultTargetHumidity",
             "devices[].targetHumidityAttribute",
             "devices[].filterChangeLevel",

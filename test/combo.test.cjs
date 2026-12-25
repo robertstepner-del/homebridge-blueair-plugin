@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { getModeControls } = require("../dist/modes");
-const { hap, flush, get, setup: start } = require("./helpers.cjs");
+const { hap, advance, flush, get, setup: start } = require("./helpers.cjs");
 
 const { Service: S, Characteristic: C } = hap;
 const ON = C.Active.ACTIVE;
@@ -46,7 +46,8 @@ async function setup(t, states, options) {
     t.mock.timers.tick(500);
     await flush();
   };
-  return { ...started, find, purifier, humidifier, night, set };
+  const derma = find(S.Fanv2, "DermaSense");
+  return { ...started, find, purifier, humidifier, night, derma, set };
 }
 
 test("both kinds of combo device show a purifier and a humidifier", async (t) => {
@@ -179,7 +180,16 @@ test("the target humidity does not change the preset", async (t) => {
 
 test("a combo device is split into tiles", async (t) => {
   for (const [name, states, names] of [
-    ["2-in-1", COMBO, ["Bedroom", "Humidifier Bedroom", "Night Mode Bedroom"]],
+    [
+      "2-in-1",
+      COMBO,
+      [
+        "Bedroom",
+        "Humidifier Bedroom",
+        "Night Mode Bedroom",
+        "DermaSense Bedroom",
+      ],
+    ],
     [
       "2-in-1 Pro",
       { ...COMBO_PRO, nlbrightness: 0 },
@@ -187,7 +197,8 @@ test("a combo device is split into tiles", async (t) => {
         "Bedroom",
         "Humidifier Bedroom",
         "Night Mode Bedroom",
-        "Night Light Bedroom",
+        "DermaSense Bedroom",
+        "Mood Light Bedroom",
       ],
     ],
   ]) {
@@ -213,7 +224,13 @@ test("a combo device is split into tiles", async (t) => {
     const { accessories } = await setup(
       t,
       { ...COMBO_PRO, nlbrightness: 0 },
-      { device: { showNightModeTile: false, showNightLightTile: false } },
+      {
+        device: {
+          showNightModeTile: false,
+          showDermaSenseTile: false,
+          showMoodLightTile: false,
+        },
+      },
     );
     assert.equal(accessories.length, 2);
   });
@@ -235,6 +252,209 @@ test("night mode ends in the preset from before", async (t) => {
       assert.deepEqual(cloud.writes(), [
         [attribute, 3],
         [attribute, preset],
+      ]);
+    });
+  }
+});
+
+test("DermaSense is a preset, and ends in the one from before", async (t) => {
+  for (const [name, states, writes] of [
+    [
+      "2-in-1 in auto",
+      COMBO,
+      [
+        ["mode", 5],
+        ["mode", 2],
+      ],
+    ],
+    [
+      "2-in-1 in manual",
+      { ...COMBO, mode: 1 },
+      [
+        ["mode", 5],
+        ["mode", 1],
+      ],
+    ],
+    [
+      "2-in-1 Pro in auto",
+      { ...COMBO_PRO, humsubmode: 2 },
+      [
+        ["humsubmode", 5],
+        ["humsubmode", 2],
+      ],
+    ],
+    [
+      "2-in-1 Pro that only purifies",
+      { ...COMBO_PRO, mainmode: 0 },
+      [
+        ["mainmode", 5],
+        ["humsubmode", 5],
+        ["humsubmode", 1],
+      ],
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      const { cloud, derma, night, purifier, set } = await setup(t, states);
+      assert.equal(await get(derma, C.Active), OFF);
+      await set(derma, C.Active, ON);
+      assert.equal(await get(derma, C.Active), ON);
+      assert.equal(night.getCharacteristic(C.Active).value, OFF);
+      assert.equal(await get(purifier, C.TargetAirPurifierState), MANUAL);
+      await set(derma, C.Active, OFF);
+      assert.equal(await get(derma, C.Active), OFF);
+      assert.deepEqual(cloud.writes(), writes);
+    });
+  }
+});
+
+test("auto comes back after night mode and DermaSense in turn", async (t) => {
+  const { cloud, derma, night, set } = await setup(t, COMBO);
+  await set(night, C.Active, ON);
+  await set(derma, C.Active, ON);
+  assert.equal(night.getCharacteristic(C.Active).value, OFF);
+  await set(derma, C.Active, OFF);
+  assert.deepEqual(cloud.writes(), [
+    ["mode", 3],
+    ["mode", 5],
+    ["mode", 2],
+  ]);
+});
+
+test("a scene ends in the mode that it switches on", async (t) => {
+  const send = (service, type, value) =>
+    service.getCharacteristic(type).handleSetRequest(value);
+  for (const [name, states, requests, last] of [
+    [
+      "auto, presets off",
+      { ...COMBO, mode: 5 },
+      ["auto", "night off", "derma off"],
+      2,
+    ],
+    [
+      "presets off, auto",
+      { ...COMBO, mode: 5 },
+      ["derma off", "night off", "auto"],
+      2,
+    ],
+    [
+      "DermaSense, night off",
+      { ...COMBO, mode: 3 },
+      ["derma on", "night off"],
+      5,
+    ],
+    ["night, auto off", COMBO, ["night on", "manual"], 3],
+    ["on and off again, from auto", COMBO, ["derma on", "derma off"], 2],
+    ["on and off again", { ...COMBO, mode: 1 }, ["derma on", "derma off"], 1],
+  ]) {
+    await t.test(name, async (t) => {
+      const { cloud, derma, night, purifier } = await setup(t, states);
+      const { TargetAirPurifierState: Target } = C;
+      const actions = {
+        auto: () => send(purifier, Target, AUTO),
+        manual: () => send(purifier, Target, MANUAL),
+        "night on": () => send(night, C.Active, ON),
+        "night off": () => send(night, C.Active, OFF),
+        "derma on": () => send(derma, C.Active, ON),
+        "derma off": () => send(derma, C.Active, OFF),
+      };
+      await Promise.all(requests.map((request) => actions[request]()));
+      assert.equal(cloud.states.mode, last);
+    });
+  }
+});
+
+test("a scene with a fan speed ends at that speed", async (t) => {
+  for (const purifierFirst of [true, false]) {
+    await t.test(`purifier first: ${purifierFirst}`, async (t) => {
+      const { cloud, night, purifier, set } = await setup(t, COMBO);
+      await set(night, C.Active, ON);
+      const send = (service, type, value) =>
+        service.getCharacteristic(type).handleSetRequest(value);
+      const speed = () => [
+        send(purifier, C.TargetAirPurifierState, MANUAL),
+        send(purifier, C.RotationSpeed, 50),
+      ];
+      const off = () => [send(night, C.Active, OFF)];
+      const requests = purifierFirst ? [speed, off] : [off, speed];
+      await Promise.all(requests.flatMap((request) => request()));
+      await advance(t, 4000);
+      assert.equal(cloud.states.mode, 1);
+      assert.equal(cloud.states.fanspeed, 37);
+    });
+  }
+});
+
+test("off goes last, after a mode from the same scene", async (t) => {
+  const { cloud, night, purifier } = await setup(t, {
+    ...COMBO,
+    standby: true,
+  });
+  await Promise.all([
+    night.getCharacteristic(C.Active).handleSetRequest(ON),
+    purifier.getCharacteristic(C.Active).handleSetRequest(OFF),
+  ]);
+  assert.equal(cloud.states.standby, true);
+});
+
+test("a mode chosen on the device is not left for an older auto", async (t) => {
+  const cached = new hap.Accessory("Bedroom", hap.uuid.generate("device"));
+  // Night mode was on when Homebridge stopped, and ended before it came back
+  cached.context = { resumeAuto: true };
+  const { cloud, derma, set } = await setup(
+    t,
+    { ...COMBO, mode: 1 },
+    { cached: [cached] },
+  );
+  await set(derma, C.Active, ON);
+  await set(derma, C.Active, OFF);
+  assert.equal(cloud.states.mode, 1);
+});
+
+test("the fan slider and the device itself end DermaSense", async (t) => {
+  const { cloud, derma, purifier, set, poll } = await setup(t, {
+    ...COMBO,
+    mode: 5,
+  });
+  assert.equal(await get(derma, C.Active), ON);
+  await set(purifier, C.RotationSpeed, 100);
+  assert.equal(derma.getCharacteristic(C.Active).value, OFF);
+  assert.deepEqual(cloud.writes(), [
+    ["mode", 1],
+    ["fanspeed", 91],
+  ]);
+  await poll({ states: { mode: 5 } });
+  assert.equal(derma.getCharacteristic(C.Active).value, ON);
+  await poll({ states: { mode: 2 } });
+  assert.equal(derma.getCharacteristic(C.Active).value, OFF);
+});
+
+test("the mood light uses the scale of the device", async (t) => {
+  for (const [name, states, on, dimmed, shown] of [
+    ["2-in-1", COMBO, 100, 40, 40],
+    ["2-in-1 Pro", COMBO_PRO, 2, 1, 33],
+  ]) {
+    await t.test(name, async (t) => {
+      const { cloud, find, set } = await setup(t, {
+        ...states,
+        nlbrightness: 0,
+      });
+      const light = find(S.Lightbulb, "Mood Light");
+      assert.equal(await get(light, C.On), false);
+      await set(light, C.On, true);
+      await set(light, C.On, false);
+      // Home sends both when the slider of a light that is off is moved
+      await Promise.all([
+        set(light, C.On, true),
+        light.getCharacteristic(C.Brightness).handleSetRequest(40),
+      ]);
+      await set(light, C.On, true);
+      assert.equal(await get(light, C.Brightness), shown);
+      await set(light, C.On, false);
+      assert.deepEqual(cloud.writes(), [
+        ["nlbrightness", on],
+        ["nlbrightness", 0],
+        ["nlbrightness", dimmed],
+        ["nlbrightness", 0],
       ]);
     });
   }

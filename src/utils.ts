@@ -94,8 +94,11 @@ export type DeviceConfig = {
   showFanTile?: boolean; // Show additional Fan tile (Humidifiers)
   showAutoTile?: boolean; // Auto on/off tile (Humidifiers)
   showNightModeTile?: boolean; // Night Mode on/off tile (Humidifiers, 2-in-1s)
-  showNightLightTile?: boolean; // Night Light tile (Humidifiers, 2-in-1s)
+  showDermaSenseTile?: boolean; // DermaSense on/off tile (2-in-1s)
+  showNightLightTile?: boolean; // Night Light tile (Humidifiers)
+  showMoodLightTile?: boolean; // Mood Light tile (2-in-1s)
   showDisplayTile?: boolean; // Display brightness tile (Humidifiers)
+  showWaterTankTile?: boolean; // Water tank sensor (Humidifiers, 2-in-1s)
   defaultTargetHumidity?: number; // Preferred target if device does not expose writable target
   led: boolean;
   nightLight?: boolean; // Show night light control (Air Purifiers)
@@ -134,8 +137,11 @@ export const defaultDeviceConfig: DeviceConfig = {
   showFanTile: true,
   showAutoTile: true,
   showNightModeTile: true,
+  showDermaSenseTile: true,
   showNightLightTile: true,
+  showMoodLightTile: true,
   showDisplayTile: false,
+  showWaterTankTile: false,
   defaultTargetHumidity: 60,
   led: true,
   nightLight: true,

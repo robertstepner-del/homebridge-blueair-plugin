@@ -43,12 +43,19 @@ type DeviceType = "humidifier" | "air-purifier";
 // After night mode the device sets its own fan speed, over one sent too soon
 const NIGHT_MODE_EXIT_DELAY = 2000;
 
+type Preset = "NightMode" | "DermaSense";
+type Mode = Preset | "Auto" | "Manual";
+const isPreset = (mode: Mode): boolean =>
+  mode === "NightMode" || mode === "DermaSense";
+
 export class BlueAirAccessory {
   private service!: Service;
   private fanService?: Service;
   private humidifierService?: Service;
   private autoTile?: Service;
   private nightModeTile?: Service;
+  private dermaSenseTile?: Service;
+  private waterTankTile?: Service;
   private readonly filters: { service: Service; state: string }[] = [];
   private readonly optionalServices = new Map<string, Service>();
   private deviceType: DeviceType;
@@ -67,6 +74,9 @@ export class BlueAirAccessory {
   private fanSpeedChange = Promise.resolve();
   // Shown until the device has it, or the slider jumps back on the way
   private requestedSpeed?: number;
+  // The mode that a change on its way to the device switches to
+  private requestedMode?: { mode: Mode };
+  private lastModeChange: Promise<void> = Promise.resolve();
   private nightModeLeftAt = 0;
 
   private nlBrightnessDebouncer: Debouncer<number>;
@@ -424,7 +434,11 @@ export class BlueAirAccessory {
    * The primary service (purifier/humidifier) handles the main device controls.
    */
   private setupOptionalService(
-    serviceConstructor: WithUUID<typeof Service>,
+    serviceConstructor:
+      | typeof Service.Fanv2
+      | typeof Service.Lightbulb
+      | typeof Service.ContactSensor
+      | typeof Service.HumidifierDehumidifier,
     subtype: string,
     displayName: string,
     enabled: boolean,
@@ -489,7 +503,7 @@ export class BlueAirAccessory {
     );
 
     // Humidifiers have the display and the night light as their own tiles, and
-    // combo devices the night light
+    // combo devices the mood light
     const isHumidifier = this.deviceType === "humidifier";
 
     // Display brightness - only if device has brightness capability
@@ -627,7 +641,11 @@ export class BlueAirAccessory {
       .onSet(this.setNightLightOn.bind(this));
     service
       .getCharacteristic(C.Brightness)
-      .setProps({ minValue: 0, maxValue: 100, minStep: NL_HOMEKIT_STEP })
+      .setProps({
+        minValue: 0,
+        maxValue: 100,
+        minStep: this.modes.hasMoodLightPercent ? 1 : NL_HOMEKIT_STEP,
+      })
       .onGet(this.getNightLightBrightness.bind(this))
       .onSet(this.setNightLightBrightness.bind(this));
   }
@@ -651,8 +669,21 @@ export class BlueAirAccessory {
       .onGet(this.getNightModeActive.bind(this))
       .onSet(this.setNightModeActive.bind(this));
 
+    this.dermaSenseTile = this.setupTile("DermaSense", S.Fanv2);
+    this.dermaSenseTile
+      ?.getCharacteristic(C.Active)
+      .onGet(this.getDermaSenseActive.bind(this))
+      .onSet(this.setDermaSenseActive.bind(this));
+
+    this.waterTankTile = this.setupTile("WaterTank", S.ContactSensor);
+    this.waterTankTile
+      ?.getCharacteristic(C.ContactSensorState)
+      .onGet(this.getWaterTankState.bind(this));
+
     // The lights are updated like the ones inside a purifier's accessory
-    const nightLight = this.setupTile("NightLight", S.Lightbulb);
+    const nightLight =
+      this.setupTile("NightLight", S.Lightbulb) ??
+      this.setupTile("MoodLight", S.Lightbulb);
     if (nightLight) {
       this.setupNightLight(nightLight);
       this.optionalServices.set("NightLight", nightLight);
@@ -669,6 +700,7 @@ export class BlueAirAccessory {
     serviceConstructor:
       | typeof Service.Fanv2
       | typeof Service.Lightbulb
+      | typeof Service.ContactSensor
       | typeof Service.HumidifierDehumidifier,
   ): Service | undefined {
     const tile = this.tiles[kind];
@@ -692,12 +724,16 @@ export class BlueAirAccessory {
   }
 
   private updateTiles(): void {
-    if (!this.modes.isNight(this.device.state)) {
-      delete this.accessory.context.resumeAutoAfterNight;
+    if (!isPreset(this.getMode())) {
+      delete this.accessory.context.resumeAuto;
     }
     const { Active } = this.platform.Characteristic;
     this.autoTile?.updateCharacteristic(Active, this.getAutoActive());
     this.nightModeTile?.updateCharacteristic(Active, this.getNightModeActive());
+    this.dermaSenseTile?.updateCharacteristic(
+      Active,
+      this.getDermaSenseActive(),
+    );
   }
 
   private getDensities() {
@@ -862,6 +898,10 @@ export class BlueAirAccessory {
             C.WaterLevel,
             this.getWaterLevel(),
           );
+          this.waterTankTile?.updateCharacteristic(
+            C.ContactSensorState,
+            this.getWaterTankState(),
+          );
           this.updateHumidifierState();
           break;
         default:
@@ -998,6 +1038,8 @@ export class BlueAirAccessory {
     if (!isActive) {
       // A fan speed change that is still waiting would turn the device on again
       this.cancelFanSpeedChange();
+      // So does a change of mode from the same scene, so "off" goes last
+      await this.lastModeChange;
     }
     // Always send "off", even if the device looked off at the last update,
     // because it may have been switched on at the device since then
@@ -1068,11 +1110,15 @@ export class BlueAirAccessory {
 
   // Night light uses imported NL_LEVELS and helper functions from constants.ts
 
-  getNightLightOn(): CharacteristicValue {
+  /** A level that is still waiting counts as set. */
+  private getNightLightLevel(): number {
     return (
-      this.device.state.nlbrightness !== undefined &&
-      this.device.state.nlbrightness > 0
+      this.nlBrightnessDebouncer.pending ?? this.device.state.nlbrightness ?? 0
     );
+  }
+
+  getNightLightOn(): CharacteristicValue {
+    return this.getNightLightLevel() > 0;
   }
 
   async setNightLightOn(value: CharacteristicValue) {
@@ -1084,35 +1130,43 @@ export class BlueAirAccessory {
       this.nlBrightnessDebouncer.cancel();
       await this.write("nlbrightness", NL_LEVELS.OFF);
     } else if (!this.getNightLightOn()) {
-      // HomeKit also sends "on" with each brightness change, so keep the level
-      await this.write("nlbrightness", NL_LEVELS.NORMAL);
+      // HomeKit also sends "on" with each brightness change. That level takes
+      // the place of this one, so the light does not flash.
+      this.nlBrightnessDebouncer.call(
+        this.modes.hasMoodLightPercent ? 100 : NL_LEVELS.NORMAL,
+      );
     }
   }
 
   getNightLightBrightness(): CharacteristicValue {
-    return nlDeviceToHomeKit(this.device.state.nlbrightness || 0);
+    const level = this.getNightLightLevel();
+    return this.modes.hasMoodLightPercent ? level : nlDeviceToHomeKit(level);
   }
 
   async setNightLightBrightness(value: CharacteristicValue) {
     const hkValue = value as number;
-    const deviceValue = nlHomeKitToDevice(hkValue);
+    const deviceValue = this.modes.hasMoodLightPercent
+      ? hkValue
+      : nlHomeKitToDevice(hkValue);
     this.nlBrightnessDebouncer.call(deviceValue);
   }
 
   /** Debounced execution for night light brightness */
   private async executeNlBrightnessChange(deviceValue: number): Promise<void> {
+    const level = this.modes.hasMoodLightPercent
+      ? `${deviceValue}%`
+      : `${nlDeviceToName(deviceValue)} (${deviceValue})`;
     this.platform.log.info(
-      `[${this.device.name}] HomeKit → setNightLightBrightness: ${nlDeviceToName(deviceValue)} (${deviceValue})`,
+      `[${this.device.name}] HomeKit → setNightLightBrightness: ${level}`,
     );
-    if (!(await this.device.setState("nlbrightness", deviceValue))) {
-      // Show the level the light still has
-      this.updateCharacteristics({
-        nlbrightness: this.device.state.nlbrightness,
-      });
-    }
+    await this.device.setState("nlbrightness", deviceValue);
+    // Show the level the light has now, which can differ from the slider
+    this.updateCharacteristics({
+      nlbrightness: this.device.state.nlbrightness,
+    });
   }
 
-  // Auto and night mode tiles
+  // Auto, night mode and DermaSense tiles
 
   private toActive(isActive: boolean): CharacteristicValue {
     const { ACTIVE, INACTIVE } = this.platform.Characteristic.Active;
@@ -1132,12 +1186,14 @@ export class BlueAirAccessory {
     );
     if (turnOn) {
       this.cancelFanSpeedChange();
-      await this.applyWrites([
+      await this.changeMode("Auto", () => [
         { attribute: "standby", value: false },
         ...this.switchToAuto(),
       ]);
-    } else if (value !== this.getAutoActive()) {
-      await this.write("automode", false);
+    } else if (this.isRunningIn("Auto")) {
+      await this.changeMode("Manual", () => [
+        { attribute: "automode", value: false },
+      ]);
     }
   }
 
@@ -1149,31 +1205,109 @@ export class BlueAirAccessory {
   }
 
   async setNightModeActive(value: CharacteristicValue) {
+    await this.setPreset("NightMode", value, () =>
+      this.modes.setNight(this.device.state),
+    );
+  }
+
+  getDermaSenseActive(): CharacteristicValue {
+    const { state } = this.device;
+    return this.toActive(
+      state.standby === false && this.modes.dermaSense?.isOn(state) === true,
+    );
+  }
+
+  async setDermaSenseActive(value: CharacteristicValue) {
+    await this.setPreset("DermaSense", value, () =>
+      this.modes.dermaSense!.set(this.device.state),
+    );
+  }
+
+  /** The mode of the device, or the one that it is being switched to. */
+  private getMode(): Mode {
+    const { state } = this.device;
+    if (this.requestedMode) {
+      return this.requestedMode.mode;
+    }
+    if (this.modes.isNight(state)) {
+      return "NightMode";
+    }
+    if (this.modes.dermaSense?.isOn(state)) {
+      return "DermaSense";
+    }
+    return this.isAutoMode() ? "Auto" : "Manual";
+  }
+
+  /** False if the device is off, unless a change of mode is waking it. */
+  private isRunningIn(mode: Mode): boolean {
+    return (
+      this.getMode() === mode &&
+      (this.requestedMode !== undefined || this.device.state.standby === false)
+    );
+  }
+
+  /**
+   * Scenes send several modes at once, such as Auto on and Night Mode off. The
+   * device answers slowly, so make one change at a time, and remember where it
+   * is going in the meantime.
+   */
+  private async changeMode(
+    mode: Mode,
+    getWrites: () => StateWrite[],
+  ): Promise<void> {
+    const request = { mode };
+    this.requestedMode = request;
+    const change = this.lastModeChange.then(() =>
+      this.applyWrites(getWrites()),
+    );
+    this.lastModeChange = change.catch(() => undefined);
+    try {
+      await change;
+    } finally {
+      if (this.requestedMode === request) {
+        this.requestedMode = undefined;
+        this.updateTiles();
+      }
+    }
+  }
+
+  /** Switch a preset on, or go back from it to the mode from before. */
+  private async setPreset(
+    preset: Preset,
+    value: CharacteristicValue,
+    getWrites: () => StateWrite[],
+  ) {
     const turnOn = value === this.platform.Characteristic.Active.ACTIVE;
     this.platform.log.info(
-      `[${this.device.name}] HomeKit → setNightMode: ${turnOn ? "ON" : "OFF"}`,
+      `[${this.device.name}] HomeKit → set${preset}: ${turnOn ? "ON" : "OFF"}`,
     );
     const { context } = this.accessory;
     if (turnOn) {
       this.cancelFanSpeedChange();
-      const wasAuto = this.isAutoMode();
-      await this.applyWrites([
-        { attribute: "standby", value: false },
-        ...this.modes.setNight(this.device.state),
-      ]);
-      if (wasAuto) {
-        context.resumeAutoAfterNight = true;
+      const before = this.getMode();
+      if (!isPreset(before)) {
+        context.resumeAuto = before === "Auto";
       }
-    } else if (value !== this.getNightModeActive()) {
+      await this.changeMode(preset, () => [
+        { attribute: "standby", value: false },
+        ...getWrites(),
+      ]);
+    } else if (
+      this.isRunningIn(preset) &&
+      // A fan speed from the same scene ends the preset by itself
+      this.fanSpeedDebouncer.pending === undefined
+    ) {
       this.cancelFanSpeedChange();
-      // Read before the write, which clears it
-      const resumeAuto = context.resumeAutoAfterNight === true;
-      this.nightModeLeftAt = Date.now();
-      await this.applyWrites(
-        resumeAuto
-          ? this.switchToAuto()
-          : this.modes.setManual(this.device.state),
-      );
+      if (this.modes.isNight(this.device.state)) {
+        this.nightModeLeftAt = Date.now();
+      }
+      if (context.resumeAuto) {
+        await this.changeMode("Auto", () => this.switchToAuto());
+      } else {
+        await this.changeMode("Manual", () =>
+          this.modes.setManual(this.device.state),
+        );
+      }
     }
   }
 
@@ -1247,12 +1381,18 @@ export class BlueAirAccessory {
     this.platform.log.info(
       `[${this.device.name}] HomeKit → setTargetAirPurifierState: ${isAuto ? "AUTO" : "MANUAL"}`,
     );
-    const { state } = this.device;
     if (isAuto) {
       this.cancelFanSpeedChange();
-      await this.applyWrites(this.modes.setAuto(state));
-    } else if (this.isAutoMode()) {
-      await this.applyWrites(this.modes.setManual(state));
+      await this.changeMode("Auto", () =>
+        this.modes.setAuto(this.device.state),
+      );
+    } else if (this.getMode() === "Auto") {
+      await this.changeMode("Manual", () =>
+        this.modes.setManual(this.device.state),
+      );
+    } else {
+      // Manual was chosen, so do not go back to auto after a preset
+      this.accessory.context.resumeAuto = false;
     }
   }
 
@@ -1602,6 +1742,13 @@ export class BlueAirAccessory {
   async setTargetHumidifierState(_value: CharacteristicValue) {
     // No-op - mode is locked to HUMIDIFIER
     // Auto and night mode have their own tiles
+  }
+
+  /** An empty tank shows as an open sensor. */
+  getWaterTankState(): CharacteristicValue {
+    const { CONTACT_DETECTED, CONTACT_NOT_DETECTED } =
+      this.platform.Characteristic.ContactSensorState;
+    return this.getWaterLevel() === 0 ? CONTACT_NOT_DETECTED : CONTACT_DETECTED;
   }
 
   getWaterLevel(): CharacteristicValue {
