@@ -352,6 +352,24 @@ test("a fan tile that is switched off in the settings is removed", async (t) => 
   assert.ok(accessory.getService(S.HumidifierDehumidifier));
 });
 
+test("the fan speed is sent even if the device refuses to leave auto", async (t) => {
+  const { cloud, accessory } = await setup(t, {
+    ...PURIFIER,
+    automode: true,
+    nightmode: false,
+  });
+  const cloudFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (address, options) =>
+    String(address).endsWith("/a/automode")
+      ? new Response("{}", { status: 500 })
+      : cloudFetch(address, options),
+  );
+
+  await set(accessory.getService(S.AirPurifier), C.RotationSpeed, 100);
+  await advance(t, 30 * 1000, 500);
+  assert.deepEqual(cloud.writes().at(-1), ["fanspeed", 64]);
+});
+
 test("night mode adds no display tile to a device without a display", async (t) => {
   const { platform, accessory } = await setup(t, {
     ...PURIFIER,
@@ -394,4 +412,48 @@ test("changes a few seconds apart do not stop the status updates", async (t) => 
   }
   // Ten minutes: at least every second polling interval of 120 seconds
   assert.ok(cloud.count("/r/initial") >= 2, String(cloud.count("/r/initial")));
+});
+
+test("a fan speed change leaves the target humidity alone", async (t) => {
+  const { cloud, accessory } = await setup(
+    t,
+    { ...HUMIDIFIER, automode: true, nightmode: false, autorh: 55 },
+    { sensors: { h: 47 } },
+  );
+  const humidifier = accessory.getService(S.HumidifierDehumidifier);
+
+  for (const speed of [75, 25]) {
+    await set(humidifier, C.RotationSpeed, speed);
+    await advance(t, 5000, 100);
+  }
+  assert.deepEqual(cloud.writes(), [
+    ["automode", false],
+    ["fanspeed", 37],
+    ["nightmode", true],
+  ]);
+  assert.equal(
+    await get(humidifier, C.RelativeHumidityHumidifierThreshold),
+    55,
+  );
+});
+
+test("the fan speed is not changed without a request from HomeKit", async (t) => {
+  const { cloud, accessory, poll } = await setup(
+    t,
+    { ...HUMIDIFIER, automode: false, nightmode: false },
+    { sensors: { h: 40 } },
+  );
+  const humidifier = accessory.getService(S.HumidifierDehumidifier);
+  await set(humidifier, C.RelativeHumidityHumidifierThreshold, 60);
+  await advance(t, 5 * MINUTE, 5000);
+  assert.deepEqual(cloud.writes(), [
+    ["autorh", 60],
+    ["automode", true],
+  ]);
+
+  // Switched off and on again at the device
+  await poll({ states: { standby: true } });
+  await poll({ states: { standby: false } });
+  await advance(t, 5 * MINUTE, 5000);
+  assert.equal(cloud.writes().length, 2);
 });

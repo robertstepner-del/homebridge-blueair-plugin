@@ -60,6 +60,8 @@ export class BlueAirDevice extends EventEmitter {
 
   public readonly id: string;
   public readonly name: string;
+  /** Hardware code, such as "high_1.5" for the Protect models. */
+  public hardware?: string;
 
   private mutex: Mutex;
   private currentChanges: PendingChanges;
@@ -70,6 +72,7 @@ export class BlueAirDevice extends EventEmitter {
     super();
     this.id = device.id;
     this.name = device.name;
+    this.hardware = device.hardware;
 
     this.state = device.state;
     this.sensorData = {
@@ -209,6 +212,7 @@ export class BlueAirDevice extends EventEmitter {
   public async updateState(newState: BlueAirDeviceStatus) {
     const changedState: Partial<BlueAirDeviceState> = {};
     const changedSensorData: Partial<BlueAirSensorDataWithAqi> = {};
+    this.hardware = newState.hardware ?? this.hardware;
 
     for (const [k, v] of Object.entries(newState.state)) {
       if (this.state[k] !== v) {

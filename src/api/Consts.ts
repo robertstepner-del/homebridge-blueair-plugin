@@ -81,6 +81,7 @@ export type BlueAirDeviceStatusResponse = {
     configuration: {
       di: {
         name: string;
+        hw?: string;
       };
       // Sensors by name, and groups that list sensors in "sn"
       ds?: Record<string, { sn?: string[] }>;

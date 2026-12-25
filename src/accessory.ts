@@ -17,25 +17,27 @@ import {
 import {
   HUMIDITY_MIN,
   HUMIDITY_MAX,
-  FAN_SPEED_LEVELS,
   FAN_SPEED_HOMEKIT_STEP,
   NL_LEVELS,
   NL_HOMEKIT_STEP,
   DEBOUNCE_DELAY_MS,
   AQI_THRESHOLDS,
-  fanSpeedHomeKitToDevice,
-  fanSpeedDeviceToHomeKit,
+  getNightFanSpeeds,
   nlDeviceToHomeKit,
   nlHomeKitToDevice,
   nlDeviceToName,
 } from "./constants";
 import { BlueAirDevice } from "./device";
+import { ModeControls, StateWrite, getModeControls } from "./modes";
 import type { BlueAirPlatform } from "./platform";
 
 // Re-export BlueAirDevice for backward compatibility
 export { BlueAirDevice } from "./device";
 
 type DeviceType = "humidifier" | "air-purifier";
+
+// After night mode the device sets its own fan speed, over one sent too soon
+const NIGHT_MODE_EXIT_DELAY = 2000;
 
 export class BlueAirAccessory {
   private service!: Service;
@@ -44,9 +46,7 @@ export class BlueAirAccessory {
   private readonly filters: { service: Service; state: string }[] = [];
   private readonly optionalServices = new Map<string, Service>();
   private deviceType: DeviceType;
-  private humidityAutoControlEnabled = false;
-  private lastManualOverride = 0;
-  private lastAutoAdjust = 0;
+  private readonly modes: ModeControls;
   private loggedNoWritableTargetHumidity = false;
 
   // Track last brightness for LED on/off toggle
@@ -54,12 +54,13 @@ export class BlueAirAccessory {
   private lastHumidity: number;
 
   // Debouncers for HomeKit slider interactions
-  private fanSpeedDebouncer: Debouncer<{
-    speed: number;
-    isNightMode: boolean;
-    isStandby: boolean;
-    hkSpeed: number;
-  }>;
+  private fanSpeedDebouncer: Debouncer<number>;
+  // Fan speed changes run one after the other, and only the latest one counts
+  private fanSpeedRun = 0;
+  private fanSpeedChange = Promise.resolve();
+  // Shown until the device has it, or the slider jumps back on the way
+  private requestedSpeed?: number;
+  private nightModeLeftAt = 0;
 
   private nlBrightnessDebouncer: Debouncer<number>;
   private humidityDebouncer: Debouncer<number>;
@@ -75,6 +76,7 @@ export class BlueAirAccessory {
     deviceType: DeviceType = "air-purifier",
   ) {
     this.deviceType = deviceType;
+    this.modes = getModeControls(this.device.state);
 
     // Initialize last brightness from device state
     this.lastBrightness = this.device.state.brightness || 0;
@@ -87,10 +89,13 @@ export class BlueAirAccessory {
     this.lastHumidity = Number(cachedHumidity.find(Boolean) ?? 0);
 
     // Initialize debouncers
-    this.fanSpeedDebouncer = new Debouncer(
-      DEBOUNCE_DELAY_MS,
-      this.executeFanSpeedChange.bind(this),
-    );
+    this.fanSpeedDebouncer = new Debouncer(DEBOUNCE_DELAY_MS, (value) => {
+      const run = ++this.fanSpeedRun;
+      this.fanSpeedChange = this.fanSpeedChange.then(() =>
+        this.executeFanSpeedChange(value, run),
+      );
+      return this.fanSpeedChange;
+    });
     this.nlBrightnessDebouncer = new Debouncer(DEBOUNCE_DELAY_MS, (value) =>
       this.executeNlBrightnessChange(value).catch(this.logError),
     );
@@ -615,6 +620,9 @@ export class BlueAirAccessory {
           );
           break;
         case "fanspeed":
+        case "fsp0":
+        case "heatfs":
+        case "coolfs":
           this.handleFanspeedChange();
           break;
         case "filterusage":
@@ -689,7 +697,11 @@ export class BlueAirAccessory {
           );
           break;
         case "automode":
-          this.handleAutomodeChange();
+        case "apsubmode":
+        case "heatsubmode":
+        case "coolsubmode":
+        case "mainmode":
+          this.handleModeChange();
           break;
         case "wshortage":
         case "wlevel":
@@ -754,10 +766,9 @@ export class BlueAirAccessory {
     this.updateOptionalCharacteristic("GermShield", C.On, this.getGermShield());
     this.updateOptionalCharacteristic("NightMode", C.On, this.getNightMode());
     this.updateHumidifierState();
-    this.maybeAutoAdjustFanSpeed();
   }
 
-  private handleAutomodeChange(): void {
+  private handleModeChange(): void {
     const C = this.platform.Characteristic;
     if (this.deviceType === "air-purifier") {
       this.service.updateCharacteristic(
@@ -765,6 +776,8 @@ export class BlueAirAccessory {
         this.getTargetAirPurifierState(),
       );
     }
+    this.handleFanspeedChange();
+    this.updateOptionalCharacteristic("NightMode", C.On, this.getNightMode());
     this.updateHumidifierState();
   }
 
@@ -830,11 +843,17 @@ export class BlueAirAccessory {
     );
     if (!isActive) {
       // A fan speed change that is still waiting would turn the device on again
-      this.fanSpeedDebouncer.cancel();
+      this.cancelFanSpeedChange();
     }
     // Always send "off", even if the device looked off at the last update,
     // because it may have been switched on at the device since then
     await this.write("standby", !isActive, !isActive);
+  }
+
+  private cancelFanSpeedChange() {
+    this.fanSpeedDebouncer.cancel();
+    this.fanSpeedRun++;
+    this.requestedSpeed = undefined;
   }
 
   /** Change a device state, and tell HomeKit if the device did not get it. */
@@ -940,18 +959,25 @@ export class BlueAirAccessory {
   }
 
   getNightMode(): CharacteristicValue {
-    return this.device.state.nightmode === true;
+    return this.modes.isNight(this.device.state);
+  }
+
+  /** Send the changes in order, stopping at the first one that fails. */
+  private async applyWrites(writes: StateWrite[]): Promise<void> {
+    for (const { attribute, value } of writes) {
+      await this.write(attribute, value);
+    }
   }
 
   // Air Purifier specific
 
   private isAutoMode(): boolean {
-    return this.device.state.automode === true;
+    return this.modes.isAuto(this.device.state);
   }
 
   getCurrentAirPurifierState(): CharacteristicValue {
     if (this.device.state.standby === false) {
-      return this.isAutoMode() && this.device.state.fanspeed === 0
+      return this.isAutoMode() && this.getFanSpeed() === 0
         ? this.platform.Characteristic.CurrentAirPurifierState.IDLE
         : this.platform.Characteristic.CurrentAirPurifierState.PURIFYING_AIR;
     }
@@ -971,7 +997,13 @@ export class BlueAirAccessory {
     this.platform.log.info(
       `[${this.device.name}] HomeKit → setTargetAirPurifierState: ${isAuto ? "AUTO" : "MANUAL"}`,
     );
-    await this.write("automode", isAuto);
+    const { state } = this.device;
+    if (isAuto) {
+      this.cancelFanSpeedChange();
+      await this.applyWrites(this.modes.setAuto(state));
+    } else if (this.isAutoMode()) {
+      await this.applyWrites(this.modes.setManual(state));
+    }
   }
 
   getLockPhysicalControls(): CharacteristicValue {
@@ -990,73 +1022,97 @@ export class BlueAirAccessory {
     await this.write("childlock", isLocked);
   }
 
-  // Fan speed uses discrete HomeKit values (0, 25, 50, 75, 100) to prevent slider jumping
-  // 0% = Off, 25% = Sleep/Night, 50% = Low, 75% = Medium, 100% = High
+  private getFanSpeed(): number {
+    const { state } = this.device;
+    return Number(state[this.modes.fanSpeedAttribute(state)] ?? 0);
+  }
+
+  /** Device fan speeds at 25, 50, 75 and 100%. */
+  private getFanSpeeds(): readonly number[] {
+    return this.modes.gears ?? getNightFanSpeeds(this.device.hardware);
+  }
 
   getRotationSpeed(): CharacteristicValue {
-    const isStandby = this.device.state.standby !== false;
-    const isNightMode = this.device.state.nightmode === true;
-    const deviceSpeed = this.device.state.fanspeed ?? 0;
-    return fanSpeedDeviceToHomeKit(deviceSpeed, isNightMode, isStandby);
+    const { state } = this.device;
+    if (this.requestedSpeed !== undefined) {
+      return this.requestedSpeed;
+    }
+    if (state.standby !== false) {
+      return 0;
+    }
+    if (!this.modes.gears && this.modes.isNight(state)) {
+      return FAN_SPEED_HOMEKIT_STEP;
+    }
+    const speed = this.getFanSpeed();
+    const distances = this.getFanSpeeds().map((s) => Math.abs(s - speed));
+    const nearest = distances.indexOf(Math.min(...distances));
+    return (nearest + 1) * FAN_SPEED_HOMEKIT_STEP;
   }
 
   async setRotationSpeed(value: CharacteristicValue) {
-    const hkSpeed = value as number;
-    const fanState = fanSpeedHomeKitToDevice(hkSpeed);
-    this.fanSpeedDebouncer.call({ ...fanState, hkSpeed });
+    this.fanSpeedDebouncer.call(value as number);
   }
 
   /** Debounced execution for fan speed changes */
-  private async executeFanSpeedChange(params: {
-    speed: number;
-    isNightMode: boolean;
-    isStandby: boolean;
-    hkSpeed: number;
-  }): Promise<void> {
-    const { speed, isNightMode, isStandby, hkSpeed } = params;
+  private async executeFanSpeedChange(
+    hkSpeed: number,
+    run: number,
+  ): Promise<void> {
+    if (run !== this.fanSpeedRun) {
+      return;
+    }
+    this.requestedSpeed = hkSpeed;
+    const step = Math.round(hkSpeed / FAN_SPEED_HOMEKIT_STEP);
+    const isNightMode = step === 1 && !this.modes.gears;
+    const speed = this.getFanSpeeds()[step - 1];
+    const target =
+      step === 0 ? "Standby" : isNightMode ? "Night Mode" : `speed ${speed}`;
+    this.platform.log.info(
+      `[${this.device.name}] HomeKit → setFanSpeed: ${hkSpeed}% → ${target}`,
+    );
 
     try {
-      if (isStandby) {
-        // 0% = Turn device off
-        this.platform.log.info(
-          `[${this.device.name}] HomeKit → setFanSpeed: ${hkSpeed}% → Standby`,
-        );
-        await this.device.setState("standby", true);
-      } else if (isNightMode && this.capabilities.hasNightMode) {
-        // 25% = Sleep/Night mode
-        this.platform.log.info(
-          `[${this.device.name}] HomeKit → setFanSpeed: ${hkSpeed}% → Night Mode`,
-        );
-        this.humidityAutoControlEnabled = false;
-        await this.device.setState("standby", false);
-        if (this.capabilities.hasAutoMode) {
-          await this.device.setState("automode", false);
+      await this.write("standby", step === 0);
+      if (step === 0) {
+        return;
+      }
+      const { state } = this.device;
+      if (isNightMode) {
+        await this.applyWrites(this.modes.setNight(state));
+        return;
+      }
+      if (this.modes.isNight(state)) {
+        this.nightModeLeftAt = Date.now();
+      }
+      for (const { attribute, value } of this.modes.setManual(state)) {
+        if (run !== this.fanSpeedRun) {
+          return;
         }
-        await this.device.setState("nightmode", true);
-        // Set target humidity to current humidity when leaving auto mode
-        await this.syncTargetHumidityToCurrent();
-      } else {
-        // 50%, 75%, 100% = Manual fan speeds
-        this.platform.log.info(
-          `[${this.device.name}] HomeKit → setFanSpeed: ${hkSpeed}% → speed ${speed}`,
-        );
-        this.humidityAutoControlEnabled = false;
-        this.lastManualOverride = Date.now();
-        await this.device.setState("standby", false);
-        if (this.capabilities.hasNightMode) {
-          await this.device.setState("nightmode", false);
-        }
-        if (this.capabilities.hasAutoMode) {
-          await this.device.setState("automode", false);
-        }
-        await this.device.setState("fanspeed", speed);
-        // Set target humidity to current humidity when leaving auto mode
-        await this.syncTargetHumidityToCurrent();
+        // The speed is still sent if the device refuses one of these
+        await this.device.setState(attribute, value);
+      }
+      const wait = this.nightModeLeftAt + NIGHT_MODE_EXIT_DELAY - Date.now();
+      if (wait > 0) {
+        await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+      if (run === this.fanSpeedRun) {
+        // The device can have changed the speed since it was last read
+        await this.write(this.modes.fanSpeedAttribute(state), speed, true);
       }
     } catch (error) {
       this.platform.log.error(
         `[${this.device.name}] Failed to set fan speed: ${error}`,
       );
+      // Show the state the device still has
+      this.requestedSpeed = undefined;
+      const C = this.platform.Characteristic;
+      this.service.updateCharacteristic(C.Active, this.getActive());
+      this.fanService?.updateCharacteristic(C.Active, this.getActive());
+      this.handleFanspeedChange();
+    } finally {
+      if (run === this.fanSpeedRun) {
+        this.requestedSpeed = undefined;
+      }
     }
   }
 
@@ -1175,54 +1231,6 @@ export class BlueAirAccessory {
     return this.lastHumidity;
   }
 
-  /**
-   * Sync target humidity to current humidity when switching to manual mode.
-   * This provides a sensible starting point for manual control.
-   */
-  private async syncTargetHumidityToCurrent(): Promise<void> {
-    // Only applies to humidifiers
-    if (this.deviceType !== "humidifier") {
-      return;
-    }
-
-    const currentHumidity = this.device.humidity;
-    if (currentHumidity === undefined) {
-      this.platform.log.debug(
-        `[${this.device.name}] Cannot sync humidity: no current humidity data`,
-      );
-      return;
-    }
-
-    const clampedHumidity = Math.max(
-      HUMIDITY_MIN,
-      Math.min(HUMIDITY_MAX, Math.round(currentHumidity)),
-    );
-    const attr = this.findHumidityTargetAttribute();
-
-    if (attr) {
-      this.platform.log.info(
-        `[${this.device.name}] Syncing target humidity to current: ${clampedHumidity}%`,
-      );
-      await this.device.setState(attr, clampedHumidity);
-
-      // Update HomeKit to reflect the new target immediately
-      this.service.updateCharacteristic(
-        this.platform.Characteristic.RelativeHumidityHumidifierThreshold,
-        clampedHumidity,
-      );
-    } else {
-      // No device attribute, update local config and HomeKit
-      this.platform.log.debug(
-        `[${this.device.name}] No humidity target attribute, updating locally to ${clampedHumidity}%`,
-      );
-      this.configDev.targetHumidity = clampedHumidity;
-      this.service.updateCharacteristic(
-        this.platform.Characteristic.RelativeHumidityHumidifierThreshold,
-        clampedHumidity,
-      );
-    }
-  }
-
   getTargetRelativeHumidity(): number {
     const attr = this.findHumidityTargetAttribute();
     if (attr && typeof this.device.state[attr] === "number") {
@@ -1246,6 +1254,7 @@ export class BlueAirAccessory {
 
   /** Debounced execution for target humidity changes */
   private async executeHumidityChange(valueToSet: number): Promise<void> {
+    this.cancelFanSpeedChange();
     this.platform.log.info(
       `[${this.device.name}] HomeKit → setTargetHumidity: ${valueToSet}% - enabling auto mode`,
     );
@@ -1256,7 +1265,6 @@ export class BlueAirAccessory {
         return;
       }
       await this.device.setState("automode", true);
-      this.humidityAutoControlEnabled = true;
       return;
     }
     // Fallback: store locally if device does not expose a writable target
@@ -1268,7 +1276,6 @@ export class BlueAirAccessory {
     }
     this.configDev.targetHumidity = valueToSet;
     await this.device.setState("automode", true);
-    this.humidityAutoControlEnabled = true;
   }
 
   /** Show the target the device still has, after a change that failed. */
@@ -1277,66 +1284,6 @@ export class BlueAirAccessory {
       this.platform.Characteristic.RelativeHumidityHumidifierThreshold,
       this.getTargetRelativeHumidity(),
     );
-  }
-
-  private maybeAutoAdjustFanSpeed() {
-    if (this.deviceType !== "humidifier") {
-      return;
-    }
-    if (!this.humidityAutoControlEnabled) {
-      return;
-    }
-    if (this.device.state.standby) {
-      return;
-    }
-    if (this.device.state.nightmode) {
-      return;
-    }
-    if (this.device.state.automode === false) {
-      return;
-    }
-
-    const now = Date.now();
-    if (now - this.lastAutoAdjust < 60000) {
-      return;
-    } // adjust at most once per minute
-    if (now - this.lastManualOverride < 60000) {
-      return;
-    } // respect recent manual change
-
-    const current = this.device.humidity ?? 0;
-    const target = this.getTargetRelativeHumidity() as number;
-    if (current === 0) {
-      return;
-    } // no data
-
-    const diff = target - current; // positive -> need more humidity
-    const speed = (this.device.state.fanspeed ?? 0) as number;
-
-    // Find current speed index in valid levels
-    const speedIndex = FAN_SPEED_LEVELS.findIndex(
-      (lvl, i, arr) => speed <= lvl || i === arr.length - 1,
-    );
-
-    let newSpeedIndex = speedIndex;
-    // Use hysteresis thresholds to avoid oscillation
-    // Step up/down one level at a time based on humidity difference
-    if (diff > 2) {
-      // Need more humidity - increase fan speed one level
-      newSpeedIndex = Math.min(FAN_SPEED_LEVELS.length - 1, speedIndex + 1);
-    } else if (diff < -4) {
-      // Too humid - decrease fan speed one level
-      newSpeedIndex = Math.max(0, speedIndex - 1);
-    }
-
-    const newSpeed = FAN_SPEED_LEVELS[newSpeedIndex];
-    if (newSpeed !== speed) {
-      this.platform.log.debug(
-        `[${this.device.name}] Auto-adjust fan: humidity ${current}% target ${target}% -> speed ${speed} -> ${newSpeed}`,
-      );
-      this.lastAutoAdjust = now;
-      void this.device.setState("fanspeed", newSpeed);
-    }
   }
 
   getCurrentHumidifierState(): CharacteristicValue {

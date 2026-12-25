@@ -73,6 +73,7 @@ export type BlueAirDeviceSensorData = {
 export type BlueAirDeviceStatus = {
   id: string;
   name: string;
+  hardware?: string;
   state: BlueAirDeviceState;
   sensorData: BlueAirDeviceSensorData;
   mqttHumidityAt?: number;
@@ -388,6 +389,7 @@ export default class BlueAirAwsApi {
         return {
           id: device.id,
           name: deviceName,
+          hardware: device.configuration?.di?.hw,
           sensorData,
           state,
         };

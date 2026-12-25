@@ -3,11 +3,20 @@ const { test } = require("node:test");
 const { hap, advance, flush, get, setup } = require("./helpers.cjs");
 
 const { Service: S, Characteristic: C } = hap;
+const { AUTO, MANUAL } = C.TargetAirPurifierState;
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
 const set = (service, type, value) =>
   service.getCharacteristic(type).handleSetRequest(value);
+
+/** Moves the fan slider and returns what the device was sent. */
+async function slide(t, { cloud, accessory }, percent, wait = 5000) {
+  cloud.calls.length = 0;
+  await set(accessory.getService(S.AirPurifier), C.RotationSpeed, percent);
+  await advance(t, wait, 100);
+  return cloud.writes();
+}
 
 const FLAGS = {
   standby: false,
@@ -82,6 +91,108 @@ test("air quality only shows the sensors that the device has", async (t) => {
   assert.equal(tile.testCharacteristic(C.VOCDensity), false);
 });
 
+test("presets in one state work like the usual flags", async (t) => {
+  const started = await setup(t, {
+    standby: false,
+    apsubmode: 2,
+    fanspeed: 11,
+  });
+  const { accessory, cloud } = started;
+  const purifier = accessory.getService(S.AirPurifier);
+  assert.equal(await get(purifier, C.TargetAirPurifierState), AUTO);
+
+  await set(purifier, C.TargetAirPurifierState, MANUAL);
+  await flush();
+  assert.deepEqual(cloud.writes(), [["apsubmode", 1]]);
+  assert.deepEqual(await slide(t, started, 25), [["apsubmode", 3]]);
+  assert.equal(await get(purifier, C.RotationSpeed), 25);
+  assert.deepEqual(await slide(t, started, 75), [
+    ["apsubmode", 1],
+    ["fanspeed", 37],
+  ]);
+});
+
+test("ComfortPure uses the preset and fan speed of its main mode", async (t) => {
+  for (const [mainmode, preset, speed] of [
+    [0, "apsubmode", "fsp0"],
+    [1, "heatsubmode", "heatfs"],
+    [2, "coolsubmode", "coolfs"],
+  ]) {
+    await t.test(preset, async (t) => {
+      const started = await setup(t, {
+        standby: false,
+        mainmode,
+        apsubmode: 1,
+        heatsubmode: 1,
+        coolsubmode: 1,
+        fsp0: 11,
+        heatfs: 11,
+        coolfs: 11,
+        [preset]: 2,
+        [speed]: 64,
+      });
+      const purifier = started.accessory.getService(S.AirPurifier);
+      assert.equal(await get(purifier, C.TargetAirPurifierState), AUTO);
+      assert.equal(await get(purifier, C.RotationSpeed), 75);
+      assert.deepEqual(await slide(t, started, 100), [
+        [preset, 1],
+        [speed, 91],
+      ]);
+    });
+  }
+});
+
+test("full speed is the top gear of the device", async (t) => {
+  for (const [hw, top] of [
+    ["high_1.5", 91],
+    ["nb_h_1.0", 91],
+    ["hum2_s", 64],
+    [undefined, 64],
+  ]) {
+    await t.test(`${hw}`, async (t) => {
+      const started = await setup(
+        t,
+        { ...FLAGS, fanspeed: top },
+        { configuration: { hw } },
+      );
+      const purifier = started.accessory.getService(S.AirPurifier);
+      assert.equal(await get(purifier, C.RotationSpeed), 100);
+      const writes = await slide(t, started, 100);
+      assert.deepEqual(writes.at(-1), ["fanspeed", top]);
+    });
+  }
+});
+
+test("leaving night mode sends the fan speed after two seconds", async (t) => {
+  for (const [name, states] of [
+    ["AirPurifier", FLAGS],
+    ["HumidifierDehumidifier", { ...FLAGS, autorh: 50 }],
+    ["Fanv2", { ...FLAGS, autorh: 50 }],
+  ]) {
+    await t.test(name, async (t) => {
+      const { cloud, accessory } = await setup(t, {
+        ...states,
+        nightmode: true,
+      });
+      await set(accessory.getService(S[name]), C.RotationSpeed, 75);
+      await advance(t, 2000, 100);
+      assert.deepEqual(cloud.writes(), [["nightmode", false]]);
+      await advance(t, 1000, 100);
+      // Sent even though it is the speed from before night mode
+      assert.deepEqual(cloud.writes().at(-1), ["fanspeed", 37]);
+    });
+  }
+});
+
+test("a newer change replaces a fan speed that still waits", async (t) => {
+  const started = await setup(t, { ...FLAGS, nightmode: true });
+  await slide(t, started, 100, 1000);
+  const purifier = started.accessory.getService(S.AirPurifier);
+  await set(purifier, C.TargetAirPurifierState, AUTO);
+  await advance(t, 5000, 100);
+  assert.deepEqual(started.cloud.writes().at(-1), ["automode", true]);
+});
+
 test("a wick shows the life it has left", async (t) => {
   const { accessory, poll } = await setup(t, {
     standby: false,
@@ -140,6 +251,23 @@ test("a humidifier in auto mode is idle once the target is reached", async (t) =
   assert.equal(state.value, HUMIDIFYING);
 });
 
+test("two quick fan speed changes end at the second one", async (t) => {
+  const { cloud, accessory } = await setup(t, { ...FLAGS, automode: true });
+  const cloudFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (...call) => {
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return cloudFetch(...call);
+  });
+  const purifier = accessory.getService(S.AirPurifier);
+  await set(purifier, C.RotationSpeed, 25);
+  await advance(t, 600, 100);
+  await set(purifier, C.RotationSpeed, 75);
+  await advance(t, 10_000, 100);
+  assert.equal(cloud.states.nightmode, false);
+  assert.deepEqual(cloud.writes().at(-1), ["fanspeed", 37]);
+  assert.equal(await get(purifier, C.RotationSpeed), 75);
+});
+
 test("a status from before a change does not undo it", async (t) => {
   const { accessory, platform } = await setup(t, {
     ...FLAGS,
@@ -171,4 +299,41 @@ test("a purifier's humidity is not current without new readings", async (t) => {
   assert.equal(await get(tile, C.CurrentRelativeHumidity), 44);
   const temperature = accessory.getService(S.TemperatureSensor);
   assert.equal(await get(temperature, C.CurrentTemperature), 21);
+});
+
+test("auto wins over a fan speed chosen just before it", async (t) => {
+  for (const wait of [100, 600]) {
+    await t.test(`${wait} ms after the slider`, async (t) => {
+      const { cloud, accessory } = await setup(t, { ...FLAGS, automode: true });
+      const cloudFetch = globalThis.fetch;
+      t.mock.method(globalThis, "fetch", async (...call) => {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        return cloudFetch(...call);
+      });
+      const purifier = accessory.getService(S.AirPurifier);
+      await set(purifier, C.RotationSpeed, 75);
+      await advance(t, wait, 100);
+      const auto = set(purifier, C.TargetAirPurifierState, AUTO);
+      await advance(t, 10_000, 100);
+      await auto;
+      assert.equal(cloud.states.automode, true);
+      assert.equal(await get(purifier, C.TargetAirPurifierState), AUTO);
+    });
+  }
+});
+
+test("the fan slider does not jump back while leaving night mode", async (t) => {
+  const { accessory } = await setup(t, {
+    ...FLAGS,
+    nightmode: true,
+    fanspeed: 11,
+  });
+  const speed = accessory
+    .getService(S.AirPurifier)
+    .getCharacteristic(C.RotationSpeed);
+  const shown = new Set();
+  speed.on("change", ({ newValue }) => shown.add(newValue));
+  await speed.handleSetRequest(100);
+  await advance(t, 5000, 100);
+  assert.deepEqual([...shown], [100]);
 });

@@ -29,7 +29,7 @@ async function advance(t, ms, step = 1000) {
 const record = (id, name, states, sensors = {}, configuration = {}) => ({
   id,
   configuration: {
-    di: { name },
+    di: { name, hw: configuration.hw },
     ds: configuration.ds,
   },
   sensordata: Object.entries(sensors).map(([n, v]) => ({ n, v })),
