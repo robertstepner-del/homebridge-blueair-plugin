@@ -43,8 +43,12 @@ jobs:
         run: |
           git tag -a "v${{ steps.get_version.outputs.version }}" -m "Release v${{ steps.get_version.outputs.version }}"
           git push --follow-tags
+      - name: Get the release notes
+        run: |
+          awk -v heading="## v${{ steps.get_version.outputs.version }}" '/^## /{found = ($0 == heading); next} found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.get_version.outputs.version }}
           name: Release v${{ steps.get_version.outputs.version }}
+          body_path: ${{ runner.temp }}/notes.md

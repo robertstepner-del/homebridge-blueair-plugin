@@ -7,6 +7,7 @@
   "headerDisplay": "Use the **Discover Devices** button above to sign in to your BlueAir account and automatically configure your devices. Do not manually fill in these fields.",
   "schema": {
     "type": "object",
+    "required": ["region"],
     "properties": {
       "name": {
         "title": "Name",
@@ -28,8 +29,7 @@
         "description": "Region for BlueAir account. This should be filled in automatically in the discovery process.",
         "type": "string",
         "enum": ["Default (all other regions)", "Australia", "China", "USA"],
-        "default": "Default (all other regions)",
-        "required": true
+        "default": "Default (all other regions)"
       },
       "cloudRegion": {
         "title": "Device Region",
@@ -64,16 +64,15 @@
         "type": "array",
         "items": {
           "type": "object",
+          "required": ["id", "name"],
           "properties": {
             "id": {
               "title": "ID",
-              "type": "string",
-              "required": true
+              "type": "string"
             },
             "name": {
               "title": "Name",
-              "type": "string",
-              "required": true
+              "type": "string"
             },
             "model": {
               "title": "Model",

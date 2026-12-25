@@ -33,6 +33,7 @@
   },
   "keywords": [
     "homebridge-plugin",
+    "supports-hap",
     "blueair",
     "purifier",
     "air purifier"
