@@ -147,7 +147,7 @@ export const defaultDeviceConfig: DeviceConfig = {
 };
 
 export const PLATFORM_NAME = "BlueairHomebridgePlugin";
-// The platform name before version 1.2.22, except in 1.0.0
+// The platform name of versions 1.2.10 to 1.2.21
 export const FORMER_PLATFORM_NAME = "blueair-plugin";
 export const PLUGIN_NAME = "homebridge-blueair-plugin";
 

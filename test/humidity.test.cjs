@@ -438,8 +438,10 @@ test("Homebridge controls remain usable before, during and after live readings",
   const api = new HomebridgeAPI();
   const { Service: S, Characteristic: C, HAPServer, uuid } = api.hap;
   let Platform;
-  api.on("registerPlatform", (_, ctor) => {
-    Platform = ctor;
+  api.on("registerPlatform", (name, ctor) => {
+    if (name === "BlueairHomebridgePlugin") {
+      Platform = ctor;
+    }
   });
   require("..")(api);
   const config = {
