@@ -1,5 +1,5 @@
 import { Logger } from "homebridge";
-import { Region } from "../utils";
+import { detectCapabilities, Region } from "../utils";
 import GigyaApi from "./GigyaApi";
 import {
   BLUEAIR_API_TIMEOUT,
@@ -8,6 +8,7 @@ import {
   getAwsConfig,
 } from "./Consts";
 import { Mutex } from "async-mutex";
+import { HumidityFeed, HumiditySample, validHumidity } from "./HumidityFeed";
 
 export type BlueAirDeviceDiscovery = {
   mac: string;
@@ -67,6 +68,7 @@ export type BlueAirDeviceStatus = {
   name: string;
   state: BlueAirDeviceState;
   sensorData: BlueAirDeviceSensorData;
+  mqttHumidityAt?: number;
 };
 
 type BlueAirSetStateBody = {
@@ -110,14 +112,23 @@ export default class BlueAirAwsApi {
 
   private accessToken: string;
   private blueAirApiUrl: string;
+  private readonly humidityFeed?: HumidityFeed;
 
   constructor(
     username: string,
     password: string,
     region: Region,
     private readonly logger: Logger,
+    private readonly humidity?: {
+      ids?: string[];
+      onSample: (id: string, sample: HumiditySample) => void;
+    },
   ) {
     const config = getAwsConfig(region);
+    if (humidity) {
+      this.humidityFeed = new HumidityFeed(config.awsRegion, logger);
+      this.humidityFeed.onSample = humidity.onSample;
+    }
     this.blueAirApiUrl = `https://${config.restApiId}.execute-api.${config.awsRegion}.amazonaws.com/prod/c`;
 
     this.mutex = new Mutex();
@@ -143,6 +154,10 @@ export default class BlueAirAwsApi {
     this.accessToken = accessToken;
 
     this.logger.debug("Logged in");
+  }
+
+  close(): void {
+    this.humidityFeed?.close();
   }
 
   async checkTokenExpiration(): Promise<void> {
@@ -206,7 +221,7 @@ export default class BlueAirAwsApi {
 
         // Map sensor data using lookup table
         const sensorData: BlueAirDeviceSensorData = {};
-        for (const sensor of device.sensordata) {
+        for (const sensor of device.sensordata ?? []) {
           const key = BlueAirDeviceSensorDataMap[sensor.n];
           if (key) {
             sensorData[key] = sensor.v;
@@ -250,6 +265,20 @@ export default class BlueAirAwsApi {
       },
     );
 
+    if (this.humidityFeed) {
+      const needsHumidity = deviceStatuses.filter(
+        ({ id, state, sensorData }) =>
+          !validHumidity(sensorData.humidity) &&
+          (this.humidity?.ids?.includes(id) ||
+            detectCapabilities(state, sensorData).hasHumidityTarget),
+      );
+      this.humidityFeed.watch(needsHumidity.map(({ id }) => id));
+      for (const device of needsHumidity) {
+        const sample = this.humidityFeed.readSample(device.id);
+        device.sensorData.humidity = sample?.value;
+        device.mqttHumidityAt = sample?.at;
+      }
+    }
     return deviceStatuses;
   }
 
@@ -289,9 +318,10 @@ export default class BlueAirAwsApi {
     });
 
     if (!response.access_token) {
-      throw new Error(`AWS access token error: ${JSON.stringify(response)}`);
+      throw new Error("AWS access token missing from login response");
     }
 
+    this.humidityFeed?.setAuth(response);
     this.logger.debug("AWS access token received");
     return {
       accessToken: response.access_token,
@@ -326,14 +356,15 @@ export default class BlueAirAwsApi {
       });
       const json = await response.json();
       if (response.status !== 200) {
+        const errorDetail = url === "/login" ? "" : `, ${JSON.stringify(json)}`;
         // Check if this is a rate limit error (status 229)
         if (response.status === 229) {
           throw new Error(
-            `RATE_LIMIT:API rate limit exceeded (status ${response.status}): ${JSON.stringify(json)}`,
+            `RATE_LIMIT:API rate limit exceeded (status ${response.status})${errorDetail}`,
           );
         }
         throw new Error(
-          `API call error with status ${response.status}: ${response.statusText}, ${JSON.stringify(json)}`,
+          `API call error with status ${response.status}: ${response.statusText}${errorDetail}`,
         );
       }
       return json as T;
