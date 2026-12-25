@@ -95,6 +95,30 @@
               "type": "boolean",
               "default": true
             },
+            "showAutoTile": {
+              "title": "Show Auto Tile",
+              "description": "Adds Auto as its own on/off tile in the Home app. It is a fan to HomeKit, so that Home lists it beside the humidifier (Humidifiers).",
+              "type": "boolean",
+              "default": true
+            },
+            "showNightModeTile": {
+              "title": "Show Night Mode Tile",
+              "description": "Adds Night Mode as its own on/off tile in the Home app. It is a fan to HomeKit, so that Home lists it beside the humidifier (Humidifiers).",
+              "type": "boolean",
+              "default": true
+            },
+            "showNightLightTile": {
+              "title": "Show Night Light Tile",
+              "description": "Adds the night light as its own tile in the Home app (Humidifiers).",
+              "type": "boolean",
+              "default": true
+            },
+            "showDisplayTile": {
+              "title": "Show Display Tile",
+              "description": "Adds the display brightness as its own light tile. Home counts it as a light, so 'lights off' turns it off too (Humidifiers).",
+              "type": "boolean",
+              "default": false
+            },
             "defaultTargetHumidity": {
               "title": "Default Target Humidity (%)",
               "description": "Used when the device does not expose a writable target humidity attribute. Range 30–80%.",
@@ -115,12 +139,12 @@
             },
             "led": {
               "title": "LED",
-              "description": "Toggles if the LED switch service is created with the accessory.",
+              "description": "Toggles if the LED switch service is created with the accessory. (Not for humidifiers, which have the display tile)",
               "type": "boolean"
             },
             "nightLight": {
               "title": "Night Light",
-              "description": "Toggles if the night light service is created with the accessory.",
+              "description": "Toggles if the night light service is created with the accessory. (Not for humidifiers, which have the night light tile)",
               "type": "boolean"
             },
             "airQualitySensor": {
@@ -180,6 +204,10 @@
             "devices[].serialNumber",
             "devices[].room",
             "devices[].showFanTile",
+            "devices[].showAutoTile",
+            "devices[].showNightModeTile",
+            "devices[].showNightLightTile",
+            "devices[].showDisplayTile",
             "devices[].defaultTargetHumidity",
             "devices[].targetHumidityAttribute",
             "devices[].filterChangeLevel",

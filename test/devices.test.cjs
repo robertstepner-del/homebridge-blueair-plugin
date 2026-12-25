@@ -325,7 +325,7 @@ test("a kept sensor tile shows its last reading, not zero", async (t) => {
 
 test("the night light keeps its level when switched on again", async (t) => {
   const { cloud, accessory } = await setup(t, {
-    ...HUMIDIFIER,
+    ...PURIFIER,
     nlbrightness: 3,
   });
   const light = accessory.getServiceById(S.Lightbulb, "NightLight");
@@ -422,14 +422,14 @@ test("a fan speed change leaves the target humidity alone", async (t) => {
   );
   const humidifier = accessory.getService(S.HumidifierDehumidifier);
 
-  for (const speed of [75, 25]) {
+  for (const speed of [67, 33]) {
     await set(humidifier, C.RotationSpeed, speed);
     await advance(t, 5000, 100);
   }
   assert.deepEqual(cloud.writes(), [
     ["automode", false],
     ["fanspeed", 37],
-    ["nightmode", true],
+    ["fanspeed", 11],
   ]);
   assert.equal(
     await get(humidifier, C.RelativeHumidityHumidifierThreshold),

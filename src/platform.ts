@@ -28,6 +28,7 @@ import BlueAirAwsApi, {
 import { LoginRejectedError } from "./api/GigyaApi";
 import { BlueAirDevice, BlueAirAccessory } from "./accessory";
 import { getModeControls } from "./modes";
+import { getTileDevice, prepareTiles } from "./tiles";
 
 const FIRST_RETRY_DELAY = 10 * 1000;
 const MAX_RETRY_DELAY = 10 * 60 * 1000;
@@ -252,9 +253,17 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
   }
 
   private removeUnconfiguredAccessories() {
-    const removed = this.accessories.filter(
-      ({ UUID }) => !this.entries.some((entry) => entry.hasDevice(UUID)),
-    );
+    this.removeAccessories((accessory) => {
+      const tileDevice = getTileDevice(accessory);
+      const uuid = tileDevice
+        ? this.api.hap.uuid.generate(tileDevice)
+        : accessory.UUID;
+      return !this.entries.some((entry) => entry.hasDevice(uuid));
+    });
+  }
+
+  private removeAccessories(isUnused: (a: PlatformAccessory) => boolean) {
+    const removed = this.accessories.filter(isUnused);
     if (removed.length === 0) {
       return;
     }
@@ -448,9 +457,8 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
   ) {
     const uuid = this.api.hap.uuid.generate(device.id);
     // Homebridge can give it to another entry than the one that has the device
-    const existingAccessory = this.entries
-      .flatMap(({ accessories }) => accessories)
-      .find((accessory) => accessory.UUID === uuid);
+    const cached = this.entries.flatMap(({ accessories }) => accessories);
+    const existingAccessory = cached.find(({ UUID }) => UUID === uuid);
 
     // Combo devices are purifiers with an added humidifier.
     const isCombo = getModeControls(device.state).humidifier !== undefined;
@@ -497,6 +505,16 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       }
     });
 
+    const { tiles, created } = isHumidifier
+      ? prepareTiles(this.api, cached, blueAirDevice, deviceConfig)
+      : { tiles: {}, created: [] };
+    const kept = Object.values(tiles);
+    for (const entry of this.entries) {
+      entry.removeAccessories(
+        (a) => getTileDevice(a) === device.id && !kept.includes(a),
+      );
+    }
+
     const accessory =
       existingAccessory ?? new this.api.platformAccessory(device.name, uuid);
     new BlueAirAccessory(
@@ -505,6 +523,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       blueAirDevice,
       deviceConfig,
       isHumidifier ? "humidifier" : "air-purifier",
+      tiles,
     );
     if (existingAccessory) {
       this.log.info(`[${device.name}] Restored accessory from cache`);
@@ -513,6 +532,13 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       this.api.registerPlatformAccessories(PLUGIN_NAME, this.platformName, [
         accessory,
       ]);
+    }
+    if (created.length > 0) {
+      this.api.registerPlatformAccessories(
+        PLUGIN_NAME,
+        this.platformName,
+        created,
+      );
     }
     this.devices.push(blueAirDevice);
   }

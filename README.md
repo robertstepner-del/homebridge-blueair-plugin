@@ -51,10 +51,13 @@ sudo npm install -g homebridge-blueair-plugin
 
 ### Humidifier Controls
 - Power on/off
-- Fan speed control
-- Target humidity (30-80%)
+- Fan speed: 33% low, 67% medium, 100% high, 0% turns the device off. The slider is empty in Night Mode
+- Target humidity (30-80%), which also turns Auto on
 - Water level monitoring
-- Night light brightness control
+- Auto, Night Mode and Night Light as their own tiles, named after the device ("Auto Humidifier"). In Auto the device picks the fan speed
+- Display brightness as its own tile (off by default)
+
+The tiles are separate accessories, so the Home app may put new ones in the default room. Move them to the room of the humidifier once.
 
 ### Sensors
 The plugin supports the following sensors when available on your device:
@@ -79,12 +82,16 @@ The plugin supports the following sensors when available on your device:
 | **Device Region** | Region that holds your devices, if it differs from your login region. Try Default/EU if login works but Home app changes do not reach the device |
 | **Polling Interval** | API polling interval in seconds (default: 120) |
 | **Verbose Logging** | Enable detailed logging for troubleshooting |
-| **LED Service** | Show LED brightness as a lightbulb tile |
+| **LED Service** | Show LED brightness as a lightbulb tile (not for humidifiers) |
+| **Show Auto Tile** | Show the Auto on/off tile (humidifiers, default: on) |
+| **Show Night Mode Tile** | Show the Night Mode on/off tile (humidifiers, default: on) |
+| **Show Night Light Tile** | Show the Night Light tile (humidifiers, default: on) |
+| **Show Display Tile** | Show display brightness as a light tile (humidifiers, default: off) |
 | **Air Quality Sensor** | Show air quality sensor service |
 | **Temperature Sensor** | Show temperature sensor service |
 | **Germ Shield** | Show germ shield switch (air purifiers) |
 | **Night Mode** | Show night mode switch (combined purifier and humidifier devices) |
-| **Night Light** | Show night light as a lightbulb tile |
+| **Night Light** | Show night light as a lightbulb tile (not for humidifiers) |
 | **Filter Change Level** | Filter life left, in percent, at which the filter change alert shows (default: 10) |
 
 ## Login Problems

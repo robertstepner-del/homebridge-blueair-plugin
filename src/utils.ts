@@ -92,9 +92,13 @@ export type DeviceConfig = {
   targetHumidityAttribute?: string;
   // UI controls
   showFanTile?: boolean; // Show additional Fan tile (Humidifiers)
+  showAutoTile?: boolean; // Auto on/off tile (Humidifiers)
+  showNightModeTile?: boolean; // Night Mode on/off tile (Humidifiers)
+  showNightLightTile?: boolean; // Night Light tile (Humidifiers)
+  showDisplayTile?: boolean; // Display brightness tile (Humidifiers)
   defaultTargetHumidity?: number; // Preferred target if device does not expose writable target
   led: boolean;
-  nightLight?: boolean; // Show night light control (Humidifiers)
+  nightLight?: boolean; // Show night light control (all but Humidifiers)
   airQualitySensor: boolean;
   co2Sensor: boolean;
   temperatureSensor: boolean;
@@ -129,6 +133,10 @@ export const defaultDeviceConfig: DeviceConfig = {
   serialNumber: "",
   filterChangeLevel: 10,
   showFanTile: true,
+  showAutoTile: true,
+  showNightModeTile: true,
+  showNightLightTile: true,
+  showDisplayTile: false,
   defaultTargetHumidity: 60,
   led: true,
   nightLight: true,

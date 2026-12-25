@@ -50,6 +50,13 @@ export function getNightFanSpeeds(hardware = ""): readonly number[] {
   return [0, 11, 37, TOP_SPEED_91.test(hardware) ? 91 : 64];
 }
 
+// The fan slider of a humidifier only sets the speed: low, medium and high.
+// Night mode has its own tile, and leaves the slider empty.
+export const HUMIDIFIER_FAN_STEP = 100 / 3;
+export const HUMIDIFIER_FAN_SPEEDS = [11, 37, 64] as const;
+// Night mode and the lowest auto speed run slower than low
+export const HUMIDIFIER_NIGHT_SPEED = 5;
+
 // Night light levels: device uses 0-3, HomeKit uses discrete 0/33/66/100%
 export const NL_LEVELS = {
   OFF: 0,

@@ -118,6 +118,10 @@ function fakeCloud(t, { login = {}, states = {}, username = "user-id" } = {}) {
 const get = (service, type) =>
   service.getCharacteristic(type).handleGetRequest();
 
+class FakePlatformAccessory extends hap.Accessory {
+  context = {};
+}
+
 /** The parts of Homebridge that the platform uses. */
 const fakeApi = () => {
   const accessories = [];
@@ -127,7 +131,7 @@ const fakeApi = () => {
     unregistered,
     hap,
     user: { storagePath: () => storage },
-    platformAccessory: hap.Accessory,
+    platformAccessory: FakePlatformAccessory,
     registerPlatformAccessories: (_plugin, _platform, added) =>
       accessories.push(...added),
     unregisterPlatformAccessories: (_plugin, _platform, removed) =>
