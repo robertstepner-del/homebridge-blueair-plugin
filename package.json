@@ -1,7 +1,7 @@
 {
   "displayName": "Homebridge BlueAir Plugin",
   "name": "homebridge-blueair-plugin",
-  "version": "1.2.19",
+  "version": "1.2.22",
   "description": "Homebridge plugin for BlueAir devices",
   "license": "Apache-2.0",
   "repository": {
@@ -13,7 +13,7 @@
     "url": "https://github.com/robertstepner-del/homebridge-blueair-plugin/issues"
   },
   "engines": {
-    "node": "^20.18.0 || ^22.10.0 || ^24.0.0",
+    "node": "^20.18.0 || ^22.10.0 || ^24.0.0 || ^26.0.0",
     "homebridge": "^1.8.0 || ^2.0.0-beta.0"
   },
   "main": "dist/index.js",
