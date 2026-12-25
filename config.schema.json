@@ -103,13 +103,13 @@
             },
             "showNightModeTile": {
               "title": "Show Night Mode Tile",
-              "description": "Adds Night Mode as its own on/off tile in the Home app. It is a fan to HomeKit, so that Home lists it beside the humidifier (Humidifiers).",
+              "description": "Adds Night Mode as its own on/off tile in the Home app. It is a fan to HomeKit, so that Home lists it beside the humidifier (Humidifiers and 2-in-1s).",
               "type": "boolean",
               "default": true
             },
             "showNightLightTile": {
               "title": "Show Night Light Tile",
-              "description": "Adds the night light as its own tile in the Home app (Humidifiers).",
+              "description": "Adds the night light as its own tile in the Home app (Humidifiers and 2-in-1s).",
               "type": "boolean",
               "default": true
             },
@@ -139,12 +139,12 @@
             },
             "led": {
               "title": "LED",
-              "description": "Toggles if the LED switch service is created with the accessory. (Not for humidifiers, which have the display tile)",
+              "description": "Toggles if the LED switch service is created with the accessory. (Air Purifiers and 2-in-1s)",
               "type": "boolean"
             },
             "nightLight": {
               "title": "Night Light",
-              "description": "Toggles if the night light service is created with the accessory. (Not for humidifiers, which have the night light tile)",
+              "description": "Toggles if the night light service is created with the accessory. (Air Purifiers only)",
               "type": "boolean"
             },
             "airQualitySensor": {
@@ -170,11 +170,6 @@
             "germShield": {
               "title": "Germ Shield",
               "description": "Toggles if the germ shield switch service is created with the accessory. (Air Purifiers only)",
-              "type": "boolean"
-            },
-            "nightMode": {
-              "title": "Night Mode",
-              "description": "Toggles if the night mode switch service is created with the accessory. (Combined purifier and humidifier devices only)",
               "type": "boolean"
             }
           }
@@ -216,8 +211,7 @@
             "devices[].airQualitySensor",
             "devices[].temperatureSensor",
             "devices[].humiditySensor",
-            "devices[].germShield",
-            "devices[].nightMode"
+            "devices[].germShield"
           ]
         }
       ]

@@ -33,7 +33,7 @@ sudo npm install -g homebridge-blueair-plugin
 
 - **Air Purifiers** - BlueAir WiFi-connected air purifiers (e.g., Blue 3210i, HealthProtect series)
 - **Humidifiers** - BlueAir humidifier devices
-- **Combined purifiers and humidifiers** - BlueAir 2-in-1 and 2-in-1 Pro, shown as a purifier and a humidifier in one accessory
+- **Combined purifiers and humidifiers** - BlueAir 2-in-1 and 2-in-1 Pro, shown as a purifier and a humidifier
 
 > [!NOTE]
 > This plugin only supports devices with cloud connectivity via AWS. Classic/legacy BlueAir devices are not supported.
@@ -57,7 +57,12 @@ sudo npm install -g homebridge-blueair-plugin
 - Auto, Night Mode and Night Light as their own tiles, named after the device ("Auto Humidifier"). In Auto the device picks the fan speed
 - Display brightness as its own tile (off by default)
 
-The tiles are separate accessories, so the Home app may put new ones in the default room. Move them to the room of the humidifier once.
+### 2-in-1 Controls
+- The purifier and the humidifier are two tiles, with the fan slider on the purifier and the target humidity on the humidifier ("Humidifier Bedroom")
+- Auto is in the menu of the purifier, and is shared by both
+- Night Mode and Night Light as their own tiles. The 2-in-1 Pro only has night mode while it humidifies, so Night Mode turns the humidifier on
+
+The tiles are separate accessories, so the Home app may put new ones in the default room. Move them to the room of the device once.
 
 ### Sensors
 The plugin supports the following sensors when available on your device:
@@ -84,14 +89,13 @@ The plugin supports the following sensors when available on your device:
 | **Verbose Logging** | Enable detailed logging for troubleshooting |
 | **LED Service** | Show LED brightness as a lightbulb tile (not for humidifiers) |
 | **Show Auto Tile** | Show the Auto on/off tile (humidifiers, default: on) |
-| **Show Night Mode Tile** | Show the Night Mode on/off tile (humidifiers, default: on) |
-| **Show Night Light Tile** | Show the Night Light tile (humidifiers, default: on) |
+| **Show Night Mode Tile** | Show the Night Mode on/off tile (humidifiers and 2-in-1s, default: on) |
+| **Show Night Light Tile** | Show the Night Light tile (humidifiers and 2-in-1s, default: on) |
 | **Show Display Tile** | Show display brightness as a light tile (humidifiers, default: off) |
 | **Air Quality Sensor** | Show air quality sensor service |
 | **Temperature Sensor** | Show temperature sensor service |
 | **Germ Shield** | Show germ shield switch (air purifiers) |
-| **Night Mode** | Show night mode switch (combined purifier and humidifier devices) |
-| **Night Light** | Show night light as a lightbulb tile (not for humidifiers) |
+| **Night Light** | Show night light as a lightbulb tile (air purifiers) |
 | **Filter Change Level** | Filter life left, in percent, at which the filter change alert shows (default: 10) |
 
 ## Login Problems

@@ -56,17 +56,11 @@ test("a humidifier has its extra controls as tiles of their own", async (t) => {
   assert.equal(await get(nightLight, C.Brightness), 66);
 });
 
-test("other devices have no tiles", async (t) => {
-  for (const [name, { autorh, wlevel, ...states }] of [
-    ["purifier", HUMIDIFIER],
-    ["2-in-1", { ...HUMIDIFIER, mode: 1, hummode: true }],
-  ]) {
-    await t.test(name, async (t) => {
-      const { accessories } = await setup(t, states);
-      assert.equal(accessories.length, 1);
-      assert.ok(accessories[0].getServiceById(S.Lightbulb, "NightLight"));
-    });
-  }
+test("a purifier has no tiles", async (t) => {
+  const { autorh, wlevel, ...states } = HUMIDIFIER;
+  const { accessories } = await setup(t, states);
+  assert.equal(accessories.length, 1);
+  assert.ok(accessories[0].getServiceById(S.Lightbulb, "NightLight"));
 });
 
 test("each tile can be switched off, and the display is off by default", async (t) => {
@@ -196,11 +190,13 @@ test("changes made on the device reach the tiles", async (t) => {
 
 test("cached tiles are kept, and removed once they are not used", async (t) => {
   const names = (list) => list.map(({ displayName }) => displayName);
-  for (const [name, states, device, removed] of [
+  const combo = { mode: 1, hummode: true };
+  const all = ["Bedroom", ...TILE_NAMES];
+  for (const [name, states, device, removed, added = []] of [
     ["kept without their state", { nlbrightness: undefined }, {}, []],
     ["switched off", {}, { showAutoTile: false }, ["Auto Bedroom"]],
-    ["device is a 2-in-1", { mode: 1, hummode: true }, {}, TILE_NAMES],
-    ["device removed", {}, { id: "other" }, ["Bedroom", ...TILE_NAMES]],
+    ["a 2-in-1", combo, {}, ["Auto Bedroom"], ["Humidifier Bedroom"]],
+    ["device removed", {}, { id: "other" }, all],
   ]) {
     await t.test(name, async (t) => {
       let cached;
@@ -214,7 +210,7 @@ test("cached tiles are kept, and removed once they are not used", async (t) => {
           { cached, device },
         );
         assert.deepEqual(names(next.unregistered), removed);
-        assert.deepEqual(names(next.accessories), []);
+        assert.deepEqual(names(next.accessories), added);
       });
     });
   }

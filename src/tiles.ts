@@ -1,49 +1,72 @@
 /**
- * Humidifier controls that show as their own tiles in the Home app.
+ * Controls of humidifiers and 2-in-1s that are their own tiles in the Home app.
  *
  * Home draws every service of one accessory in a single control sheet, so each
  * of these controls is a separate accessory.
  */
 
 import type { API, PlatformAccessory } from "homebridge";
+import type { BlueAirDeviceState } from "./api/BlueAirAwsApi";
 import type { BlueAirDevice } from "./device";
+import { getModeControls } from "./modes";
 import { DeviceConfig } from "./utils";
 
-export type TileKind = "Auto" | "NightMode" | "NightLight" | "Display";
+export type TileKind =
+  | "Humidifier"
+  | "Auto"
+  | "NightMode"
+  | "NightLight"
+  | "Display";
+
+/** "combo" is a 2-in-1, which purifies and humidifies at the same time. */
+export type TiledDevice = "humidifier" | "combo";
 
 export type TileAccessories = Partial<Record<TileKind, PlatformAccessory>>;
 
 type TileDefinition = {
   kind: TileKind;
   name: string;
-  /** State that the device must report for the tile to work. */
-  state: string;
+  devices: TiledDevice[];
+  isSupported: (state: BlueAirDeviceState) => boolean;
   isEnabled: (config: DeviceConfig) => boolean;
 };
 
 const TILES: TileDefinition[] = [
   {
+    kind: "Humidifier",
+    name: "Humidifier",
+    devices: ["combo"],
+    isSupported: () => true,
+    isEnabled: () => true,
+  },
+  {
     kind: "Auto",
     name: "Auto",
-    state: "automode",
+    // A 2-in-1 has Auto in the menu of its purifier
+    devices: ["humidifier"],
+    isSupported: (state) => "automode" in state,
     isEnabled: (config) => config.showAutoTile !== false,
   },
   {
     kind: "NightMode",
     name: "Night Mode",
-    state: "nightmode",
+    devices: ["humidifier", "combo"],
+    isSupported: (state) =>
+      "nightmode" in state || getModeControls(state).humidifier !== undefined,
     isEnabled: (config) => config.showNightModeTile !== false,
   },
   {
     kind: "NightLight",
     name: "Night Light",
-    state: "nlbrightness",
+    devices: ["humidifier", "combo"],
+    isSupported: (state) => "nlbrightness" in state,
     isEnabled: (config) => config.showNightLightTile !== false,
   },
   {
     kind: "Display",
     name: "Display",
-    state: "brightness",
+    devices: ["humidifier"],
+    isSupported: (state) => "brightness" in state,
     isEnabled: (config) => config.showDisplayTile === true,
   },
 ];
@@ -54,7 +77,7 @@ export function getTileDevice(accessory: PlatformAccessory) {
 }
 
 /**
- * Find the tiles of a humidifier in the cache, or create them. New ones still
+ * Find the tiles of a device in the cache, or create them. New ones still
  * have to be registered once their services are set up.
  */
 export function prepareTiles(
@@ -62,12 +85,13 @@ export function prepareTiles(
   cached: PlatformAccessory[],
   device: BlueAirDevice,
   config: DeviceConfig,
+  type: TiledDevice,
 ): { tiles: TileAccessories; created: PlatformAccessory[] } {
   const tiles: TileAccessories = {};
   const created: PlatformAccessory[] = [];
 
-  for (const { kind, name, state, isEnabled } of TILES) {
-    if (!isEnabled(config)) {
+  for (const { kind, name, devices, isSupported, isEnabled } of TILES) {
+    if (!devices.includes(type) || !isEnabled(config)) {
       continue;
     }
     // Home cuts long names off at the end, so what the tile does comes first
@@ -80,7 +104,7 @@ export function prepareTiles(
     if (existing) {
       existing.displayName = displayName;
       tiles[kind] = existing;
-    } else if (state in device.state) {
+    } else if (isSupported(device.state)) {
       const accessory = new api.platformAccessory(displayName, uuid);
       accessory.context.tileOf = device.id;
       tiles[kind] = accessory;

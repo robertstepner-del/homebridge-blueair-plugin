@@ -47,7 +47,6 @@ function loadDist() {
       temperatureSensor: true,
       humiditySensor: true,
       germShield: true,
-      nightMode: false,
     };
     return false;
   }

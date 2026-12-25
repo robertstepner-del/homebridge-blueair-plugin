@@ -505,9 +505,16 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       }
     });
 
-    const { tiles, created } = isHumidifier
-      ? prepareTiles(this.api, cached, blueAirDevice, deviceConfig)
-      : { tiles: {}, created: [] };
+    const { tiles, created } =
+      isCombo || isHumidifier
+        ? prepareTiles(
+            this.api,
+            cached,
+            blueAirDevice,
+            deviceConfig,
+            isCombo ? "combo" : "humidifier",
+          )
+        : { tiles: {}, created: [] };
     const kept = Object.values(tiles);
     for (const entry of this.entries) {
       entry.removeAccessories(

@@ -208,14 +208,15 @@ test("a wick shows the life it has left", async (t) => {
 });
 
 test("a combo device has a filter and a wick", async (t) => {
-  const { accessory } = await setup(t, {
+  const { accessories } = await setup(t, {
     standby: false,
     mode: 1,
     hummode: true,
     filterusage: 10,
     wickusage: 60,
   });
-  const lives = accessory.services
+  const lives = accessories
+    .flatMap(({ services }) => services)
     .filter(({ UUID }) => UUID === S.FilterMaintenance.UUID)
     .map((service) => get(service, C.FilterLifeLevel));
   assert.deepEqual(await Promise.all(lives), [90, 40]);

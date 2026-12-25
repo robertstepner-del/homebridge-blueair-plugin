@@ -33,13 +33,20 @@ const COMBO_PRO = {
 async function setup(t, states, options) {
   const started = await start(t, states, options);
   const purifier = started.accessory.getService(S.AirPurifier);
-  const humidifier = started.accessory.getService(S.HumidifierDehumidifier);
+  // The humidifier of a combo device is a tile, so another accessory
+  const find = (type, name = "") =>
+    [started.accessory, ...started.accessories]
+      .filter(({ displayName }) => displayName.startsWith(name))
+      .map((accessory) => accessory.getService(type))
+      .find(Boolean);
+  const humidifier = find(S.HumidifierDehumidifier);
+  const night = find(S.Fanv2, "Night Mode");
   const set = async (service, type, value) => {
     await service.getCharacteristic(type).handleSetRequest(value);
     t.mock.timers.tick(500);
     await flush();
   };
-  return { ...started, purifier, humidifier, set };
+  return { ...started, find, purifier, humidifier, night, set };
 }
 
 test("both kinds of combo device show a purifier and a humidifier", async (t) => {
@@ -170,24 +177,75 @@ test("the target humidity does not change the preset", async (t) => {
   assert.deepEqual(cloud.writes(), [["autorh", 55]]);
 });
 
-test("the night mode switch is optional", async (t) => {
-  await t.test("off by default", async (t) => {
-    const { accessory } = await setup(t, COMBO);
-    assert.equal(accessory.getServiceById(S.Switch, "NightMode"), undefined);
-  });
-  await t.test("enabled", async (t) => {
-    const { cloud, accessory, set } = await setup(t, COMBO, {
-      device: { nightMode: true },
+test("a combo device is split into tiles", async (t) => {
+  for (const [name, states, names] of [
+    ["2-in-1", COMBO, ["Bedroom", "Humidifier Bedroom", "Night Mode Bedroom"]],
+    [
+      "2-in-1 Pro",
+      { ...COMBO_PRO, nlbrightness: 0 },
+      [
+        "Bedroom",
+        "Humidifier Bedroom",
+        "Night Mode Bedroom",
+        "Night Light Bedroom",
+      ],
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      const { accessory, accessories } = await setup(t, states, {
+        // Stored by the settings screen of earlier versions
+        device: { nightLight: true, nightMode: true },
+      });
+      assert.deepEqual(
+        accessories.map(({ displayName }) => displayName),
+        names,
+      );
+      for (const type of [S.HumidifierDehumidifier, S.Fanv2, S.Switch]) {
+        assert.equal(accessory.getService(type), undefined);
+      }
+      assert.equal(
+        accessory.getServiceById(S.Lightbulb, "NightLight"),
+        undefined,
+      );
     });
-    const night = accessory.getServiceById(S.Switch, "NightMode");
-    await set(night, C.On, true);
-    assert.equal(await get(night, C.On), true);
-    await set(night, C.On, false);
-    assert.deepEqual(cloud.writes(), [
-      ["mode", 3],
-      ["mode", 1],
-    ]);
+  }
+  await t.test("tiles switched off", async (t) => {
+    const { accessories } = await setup(
+      t,
+      { ...COMBO_PRO, nlbrightness: 0 },
+      { device: { showNightModeTile: false, showNightLightTile: false } },
+    );
+    assert.equal(accessories.length, 2);
   });
+});
+
+test("night mode ends in the preset from before", async (t) => {
+  for (const [name, states, attribute, preset] of [
+    ["2-in-1 in auto", COMBO, "mode", 2],
+    ["2-in-1 in manual", { ...COMBO, mode: 1 }, "mode", 1],
+    ["2-in-1 Pro in auto", { ...COMBO_PRO, humsubmode: 2 }, "humsubmode", 2],
+  ]) {
+    await t.test(name, async (t) => {
+      const { cloud, night, purifier, set } = await setup(t, states);
+      await set(night, C.Active, ON);
+      assert.equal(await get(night, C.Active), ON);
+      assert.equal(await get(purifier, C.TargetAirPurifierState), MANUAL);
+      await set(night, C.Active, OFF);
+      assert.equal(await get(night, C.Active), OFF);
+      assert.deepEqual(cloud.writes(), [
+        [attribute, 3],
+        [attribute, preset],
+      ]);
+    });
+  }
+});
+
+test("auto in the purifier's menu ends night mode", async (t) => {
+  const { cloud, night, purifier, set } = await setup(t, COMBO_PRO);
+  assert.equal(await get(night, C.Active), ON);
+  await set(purifier, C.TargetAirPurifierState, AUTO);
+  assert.equal(night.getCharacteristic(C.Active).value, OFF);
+  assert.deepEqual(cloud.writes(), [["humsubmode", 2]]);
 });
 
 test("changes made on the device reach HomeKit", async (t) => {
@@ -218,12 +276,34 @@ test("a device cached as a humidifier becomes a combo", async (t) => {
     .setCharacteristic(C.RotationSpeed, 50);
   cached.addService(S.Fanv2, "Fan", "Fan");
   const { accessory, humidifier } = await setup(t, COMBO, { cached: [cached] });
-  const count = (type) =>
-    accessory.services.filter(({ UUID }) => UUID === type.UUID).length;
-  assert.equal(count(S.AirPurifier), 1);
-  assert.equal(count(S.HumidifierDehumidifier), 1);
-  assert.equal(count(S.Fanv2), 0);
+  assert.ok(accessory.getService(S.AirPurifier));
+  assert.equal(accessory.getService(S.HumidifierDehumidifier), undefined);
+  assert.equal(accessory.getService(S.Fanv2), undefined);
   assert.equal(humidifier.testCharacteristic(C.RotationSpeed), false);
+});
+
+test("the humidifier that version 1.2.22 had in the purifier moves out", async (t) => {
+  const cached = new hap.Accessory("Bedroom", hap.uuid.generate("device"));
+  cached.addService(S.AirPurifier);
+  cached.addService(S.FilterMaintenance);
+  for (const [type, id] of [
+    [S.HumidifierDehumidifier, "Humidifier"],
+    [S.FilterMaintenance, "Wick"],
+    [S.Lightbulb, "NightLight"],
+    [S.Switch, "NightMode"],
+  ]) {
+    cached.addService(type, id, id);
+  }
+  const { accessory, humidifier } = await setup(
+    t,
+    { ...COMBO, wickusage: 47 },
+    { cached: [cached] },
+  );
+  assert.deepEqual(
+    accessory.services.map(({ subtype }) => subtype).filter(Boolean),
+    ["DisplayBrightness"],
+  );
+  assert.equal(await get(humidifier, C.WaterLevel), 50);
 });
 
 test("a target set on a humidifier reaches HomeKit", async (t) => {

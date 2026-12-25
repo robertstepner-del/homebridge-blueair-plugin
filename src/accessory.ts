@@ -297,27 +297,28 @@ export class BlueAirAccessory {
     }
   }
 
-  /**
-   * Setup the humidifier that a combo device has next to its purifier
-   */
+  /** Setup the humidifier of a combo device, which is a tile of its own. */
   private setupComboHumidifierService() {
     const C = this.platform.Characteristic;
     const S = this.platform.Service;
-    const name = `${this.configDev.name} Humidifier`;
 
-    // A device cached as a humidifier only has a humidifier with its own fan
-    // speed and child lock. The purifier has those now, so start over.
-    const cached = this.accessory.getService(S.HumidifierDehumidifier);
-    if (cached && !cached.subtype) {
-      this.accessory.removeService(cached);
-    }
+    // Version 1.2.22 had the humidifier inside the purifier, and a device can
+    // also be in the cache as a humidifier only
+    this.removeCachedService(S.HumidifierDehumidifier);
     this.removeCachedService(S.Fanv2);
+    const cachedWick = this.accessory.getServiceById(
+      S.FilterMaintenance,
+      "Wick",
+    );
+    if (cachedWick) {
+      this.accessory.removeService(cachedWick);
+    }
 
-    const service =
-      this.accessory.getServiceById(S.HumidifierDehumidifier, "Humidifier") ||
-      this.accessory.addService(S.HumidifierDehumidifier, name, "Humidifier");
-    service.setCharacteristic(C.Name, name);
-
+    const tile = this.tiles.Humidifier;
+    const service = this.setupTile("Humidifier", S.HumidifierDehumidifier);
+    if (!tile || !service) {
+      return;
+    }
     service
       .getCharacteristic(C.Active)
       .onGet(this.getComboHumidifierActive.bind(this))
@@ -327,8 +328,8 @@ export class BlueAirAccessory {
 
     if ("wickusage" in this.device.state) {
       const wick =
-        this.accessory.getServiceById(S.FilterMaintenance, "Wick") ||
-        this.accessory.addService(S.FilterMaintenance, `${name} Wick`, "Wick");
+        tile.getService(S.FilterMaintenance) ||
+        tile.addService(S.FilterMaintenance);
       this.setupFilter(wick, "wickusage");
       service.addLinkedService(wick);
     }
@@ -487,7 +488,8 @@ export class BlueAirAccessory {
       () => {},
     );
 
-    // Humidifiers have the display and the night light as their own tiles
+    // Humidifiers have the display and the night light as their own tiles, and
+    // combo devices the night light
     const isHumidifier = this.deviceType === "humidifier";
 
     // Display brightness - only if device has brightness capability
@@ -510,6 +512,7 @@ export class BlueAirAccessory {
       "NightLight",
       "Night Light",
       !isHumidifier &&
+        !this.modes.humidifier &&
         this.capabilities.hasNightLight &&
         this.configDev.nightLight !== false,
       (svc, isNew) => {
@@ -537,19 +540,13 @@ export class BlueAirAccessory {
       },
     );
 
-    // Night mode switch - only for combo devices. Humidifiers have a tile, and
-    // on purifiers the lowest fan speed is night mode.
+    // Remove the night mode switch of combo devices, which have a tile now
     this.setupOptionalService(
       S.Switch,
       "NightMode",
       "Night Mode",
-      this.modes.humidifier !== undefined && this.configDev.nightMode === true,
-      (svc) => {
-        svc
-          .getCharacteristic(C.On)
-          .onGet(this.getNightMode.bind(this))
-          .onSet(this.setNightMode.bind(this));
-      },
+      false,
+      () => {},
     );
 
     // Humidity sensor - only if device has humidity data
@@ -635,7 +632,7 @@ export class BlueAirAccessory {
       .onSet(this.setNightLightBrightness.bind(this));
   }
 
-  /** Set up the humidifier controls that are accessories of their own. */
+  /** Set up the controls that are accessories of their own. */
   private setupTiles() {
     const C = this.platform.Characteristic;
     const S = this.platform.Service;
@@ -669,7 +666,10 @@ export class BlueAirAccessory {
 
   private setupTile(
     kind: TileKind,
-    serviceConstructor: typeof Service.Fanv2 | typeof Service.Lightbulb,
+    serviceConstructor:
+      | typeof Service.Fanv2
+      | typeof Service.Lightbulb
+      | typeof Service.HumidifierDehumidifier,
   ): Service | undefined {
     const tile = this.tiles[kind];
     if (!tile) {
@@ -692,6 +692,9 @@ export class BlueAirAccessory {
   }
 
   private updateTiles(): void {
+    if (!this.modes.isNight(this.device.state)) {
+      delete this.accessory.context.resumeAutoAfterNight;
+    }
     const { Active } = this.platform.Characteristic;
     this.autoTile?.updateCharacteristic(Active, this.getAutoActive());
     this.nightModeTile?.updateCharacteristic(Active, this.getNightModeActive());
@@ -835,9 +838,6 @@ export class BlueAirAccessory {
           break;
         case "nightmode":
           // Night mode changes the fan slider and turns the display off
-          if (!this.device.state.nightmode) {
-            delete this.accessory.context.resumeAutoAfterNight;
-          }
           this.handleFanspeedChange();
           this.updateTiles();
           this.updateOptionalCharacteristic(
@@ -917,7 +917,6 @@ export class BlueAirAccessory {
       this.getDisplayOn(),
     );
     this.updateOptionalCharacteristic("GermShield", C.On, this.getGermShield());
-    this.updateOptionalCharacteristic("NightMode", C.On, this.getNightMode());
     this.updateTiles();
     this.updateHumidifierState();
   }
@@ -931,7 +930,6 @@ export class BlueAirAccessory {
       );
     }
     this.handleFanspeedChange();
-    this.updateOptionalCharacteristic("NightMode", C.On, this.getNightMode());
     this.updateTiles();
     this.updateHumidifierState();
   }
@@ -1114,27 +1112,7 @@ export class BlueAirAccessory {
     }
   }
 
-  getNightMode(): CharacteristicValue {
-    return this.modes.isNight(this.device.state);
-  }
-
-  async setNightMode(value: CharacteristicValue) {
-    this.platform.log.info(
-      `[${this.device.name}] HomeKit → setNightMode: ${value ? "ON" : "OFF"}`,
-    );
-    this.cancelFanSpeedChange();
-    const { state } = this.device;
-    if (value) {
-      await this.applyWrites([
-        { attribute: "standby", value: false },
-        ...this.modes.setNight(state),
-      ]);
-    } else if (this.modes.isNight(state)) {
-      await this.applyWrites(this.modes.setManual(state));
-    }
-  }
-
-  // Humidifier tiles
+  // Auto and night mode tiles
 
   private toActive(isActive: boolean): CharacteristicValue {
     const { ACTIVE, INACTIVE } = this.platform.Characteristic.Active;
@@ -1156,8 +1134,7 @@ export class BlueAirAccessory {
       this.cancelFanSpeedChange();
       await this.applyWrites([
         { attribute: "standby", value: false },
-        ...this.leaveNightMode(),
-        { attribute: "automode", value: true },
+        ...this.switchToAuto(),
       ]);
     } else if (value !== this.getAutoActive()) {
       await this.write("automode", false);
@@ -1166,7 +1143,8 @@ export class BlueAirAccessory {
 
   getNightModeActive(): CharacteristicValue {
     return this.toActive(
-      this.device.state.standby === false && this.getNightMode() === true,
+      this.device.state.standby === false &&
+        this.modes.isNight(this.device.state),
     );
   }
 
@@ -1190,19 +1168,27 @@ export class BlueAirAccessory {
       this.cancelFanSpeedChange();
       // Read before the write, which clears it
       const resumeAuto = context.resumeAutoAfterNight === true;
-      await this.applyWrites([
-        ...this.leaveNightMode(),
-        ...(resumeAuto ? [{ attribute: "automode", value: true }] : []),
-      ]);
+      this.nightModeLeftAt = Date.now();
+      await this.applyWrites(
+        resumeAuto
+          ? this.switchToAuto()
+          : this.modes.setManual(this.device.state),
+      );
     }
   }
 
-  private leaveNightMode(): StateWrite[] {
-    if (!this.modes.isNight(this.device.state)) {
-      return [];
+  /** The changes for auto mode, which end night mode. */
+  private switchToAuto(): StateWrite[] {
+    const { state } = this.device;
+    if (this.modes.isNight(state)) {
+      this.nightModeLeftAt = Date.now();
     }
-    this.nightModeLeftAt = Date.now();
-    return [{ attribute: "nightmode", value: false }];
+    return [
+      ...("nightmode" in state
+        ? [{ attribute: "nightmode", value: false }]
+        : []),
+      ...this.modes.setAuto(state),
+    ];
   }
 
   // Combo purifier and humidifier specific
@@ -1570,10 +1556,7 @@ export class BlueAirAccessory {
   }
 
   private async startAutoMode(): Promise<void> {
-    for (const { attribute, value } of [
-      ...this.leaveNightMode(),
-      { attribute: "automode", value: true },
-    ]) {
+    for (const { attribute, value } of this.switchToAuto()) {
       await this.device.setState(attribute, value);
     }
   }
