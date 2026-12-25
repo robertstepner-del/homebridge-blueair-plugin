@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://github.com/homebridge/verified/blob/master/verified-plugins.json"><img alt="Homebridge Verified" src="./branding/Homebridge_x_Blueair.svg" width="500px"></a>
+  <img alt="Homebridge and Blueair" src="./branding/Homebridge_x_Blueair.svg" width="500px">
 </p>
 
 # homebridge-blueair-plugin
