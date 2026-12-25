@@ -37,12 +37,12 @@ function loadDist() {
       showFanTile: true,
       defaultTargetHumidity: 60,
       led: true,
-      nightLight: false,
+      nightLight: true,
       airQualitySensor: true,
       co2Sensor: true,
       temperatureSensor: true,
       humiditySensor: true,
-      germShield: false,
+      germShield: true,
       nightMode: false,
     };
     return false;
@@ -121,7 +121,7 @@ class UiServer extends HomebridgePluginUiServer {
     // Try to get config from homebridge config.json
     try {
       const allPlatforms = require(this.homebridgeConfigPath).platforms || [];
-      const config = allPlatforms.find((obj) => obj.platform === 'blueair-plugin');
+      const config = allPlatforms.find((obj) => ['blueair-plugin', 'BlueairHomebridgePlugin'].includes(obj.platform));
       if (config?.uiDebug) {
         this.logger.setDebugEnabled(true);
       }
@@ -135,17 +135,17 @@ class UiServer extends HomebridgePluginUiServer {
       }
       _.defaultsDeep(config, defaultConfig);
       if (config.devices && Array.isArray(config.devices)) {
+        // An entry without an id is an empty row left by the settings form
+        config.devices = config.devices.filter((device) => device && typeof device === 'object' && device.id);
         config.devices.forEach((device) => {
-          if (device && typeof device === 'object') {
-            _.defaultsDeep(device, defaultDeviceConfig);
-          }
+          _.defaultsDeep(device, defaultDeviceConfig);
         });
       } else {
         config.devices = [];
       }
       this.config = config;
       this.logger.setDebugEnabled(config.uiDebug ? config.uiDebug : false);
-      this.logger.debug(`Merged config:\n${JSON.stringify(config, null, 2)}`);
+      this.logger.debug(`Merged config:\n${JSON.stringify({ ...config, username: '***', password: '***' }, null, 2)}`);
       return config;
     });
 
@@ -156,7 +156,7 @@ class UiServer extends HomebridgePluginUiServer {
       };
     });
 
-    this.onRequest('/discover', async ({ username, password, region }) => {
+    this.onRequest('/discover', async ({ username, password, region, cloudRegion }) => {
       // Re-attempt loading dist if it failed initially (e.g., build finished after server start)
       if (!distLoaded) {
         loadDist();
@@ -167,15 +167,18 @@ class UiServer extends HomebridgePluginUiServer {
         );
       }
       try {
-        this.api = new BlueAirAwsApi(username, password, region, this.logger);
+        if (!region) {
+          const found = await BlueAirAwsApi.findRegion(username, password, this.logger);
+          this.api = found.api;
+          return { region: found.region, devices: found.devices };
+        }
+        this.api = new BlueAirAwsApi(username, password, region, this.logger, cloudRegion || region);
         await this.api.login();
-        const devices = await this.api.getDevices();
-
-        return devices;
+        return { region, devices: await this.api.getDevices() };
       } catch (e) {
-        const msg = e instanceof Error ? e.stack : e;
-        this.logger.error(`Device discovery failed:\n${msg}`);
-        throw new RequestError(`Device discovery failed:\n${msg}`);
+        this.logger.error(`Device discovery failed:\n${e instanceof Error ? e.stack : e}`);
+        const message = e instanceof Error ? e.message : String(e);
+        throw new RequestError(e.advice ? `${message}. ${e.advice}.` : message);
       }
     });
 
@@ -186,9 +189,8 @@ class UiServer extends HomebridgePluginUiServer {
       try {
         return await this.api.getDeviceStatus(accountUuid, uuids);
       } catch (e) {
-        const msg = e instanceof Error ? e.stack : e;
-        this.logger.error(`Failed to get initial device states:\n${msg}`);
-        throw new RequestError(`Failed to get initial device states:\n${msg}`);
+        this.logger.error(`Failed to get initial device states:\n${e instanceof Error ? e.stack : e}`);
+        throw new RequestError(e instanceof Error ? e.message : String(e));
       }
     });
 

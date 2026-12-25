@@ -1,5 +1,48 @@
 # Changelog
 
+## v1.2.22
+
+### Humidity
+- Live humidity for DreamWell and other humidifiers that showed 0%. Thank you to Daniel Schwartz ([@danielschwartz](https://github.com/danielschwartz)), who found the cause and built the live feed
+- Humidity, temperature and air quality for other models that showed none, such as H38i, H76i, SP4i, Protect and the 2-in-1s
+- When a reading is missing the Home app keeps the last one, and the humidity sensor shows as inactive
+- A humidifier in auto mode shows as idle once the target is reached, and any humidifier does when its tank is empty
+
+### Updating
+- The platform name in config.json is `BlueairHomebridgePlugin`, as in version 1.0.0. Entries with the name `blueair-plugin` keep working. Accessories, rooms and automations stay
+- Restart Homebridge after the update, before you open the settings screen
+- A humidifier that was shown as an air purifier becomes a humidifier, so automations on its purifier controls have to be made again
+- The Russia region is gone, because its login server no longer exists
+
+### Settings screen
+- "Find my region" looks for the account in USA, Europe and Australia, with one login in each
+
+### Fixes
+- Auto and night mode work on Blue Signature, Pet Air Pro and Mini Restful; auto and the fan speed work on ComfortPure
+- 100% is full speed on Blue Pure Max, Protect, Blue Signature and Pet Air Pro
+- The fan speed chosen after night mode reaches the device, and auto mode stays on when it is chosen right after a fan speed
+- The wick life of humidifiers shows as filter life
+- Login in China uses the current servers
+- An account that Blueair wants completed gets that message instead of "wrong password"
+- Calls that Blueair refuses are not repeated, and a slow answer gets 20 seconds instead of 5
+- The display comes back on at the brightness that was last used
+- Air quality only shows the sensors that the device has
+- The settings screen no longer writes the password to its debug log
+- Node.js 26 is supported
+- The plugin settings screen opens again
+- Settings: the account is saved when no device is added, changes made between adding two devices are kept, and errors show their reason
+- After a refused login the plugin waits 30 minutes or more for the next one, because repeated logins locked accounts
+- New Device Region setting, for accounts whose devices are held in another region than the login
+- Combined purifier and humidifier devices show a purifier and a humidifier
+- A humidifier is recognised by what it reports, whatever its name
+- A device that is missing when Homebridge starts is added when it appears; accessories of devices removed from the settings are removed
+- Wrong values in config.json (region, polling interval, devices) no longer stop Homebridge
+- Air quality follows the current reading, and very bad air no longer shows as excellent
+- The filter change alert follows the filter life that is left
+- A change that does not reach the device shows as failed in the Home app, or goes back to the old value; "off" is always sent
+- Changing the fan speed no longer changes the target humidity, and the plugin no longer changes the fan speed by itself
+- Unticked device options are respected; Night Light and Room can be set in the settings
+
 ## v1.2.0 (2026-02-03)
 
 ### Updates

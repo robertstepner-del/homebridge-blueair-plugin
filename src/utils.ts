@@ -10,19 +10,13 @@ export type Config = {
   username: string;
   password: string;
   region: Region;
+  // Region of the servers that hold the devices, if it differs from the login region
+  cloudRegion?: Region;
   accountUuid: string;
   verboseLogging: boolean;
   uiDebug: boolean;
   pollingInterval: number;
   devices: DeviceConfig[];
-  discoveredDevices?: DiscoveredDevice[];
-};
-
-export type DiscoveredDevice = {
-  uuid: string;
-  name: string;
-  type: string;
-  mac: string;
 };
 
 /**
@@ -113,7 +107,6 @@ export enum Region {
   EU = "Default (all other regions)",
   AU = "Australia",
   CN = "China",
-  RU = "Russia",
   US = "USA",
 }
 
@@ -138,16 +131,18 @@ export const defaultDeviceConfig: DeviceConfig = {
   showFanTile: true,
   defaultTargetHumidity: 60,
   led: true,
-  nightLight: false,
+  nightLight: true,
   airQualitySensor: true,
   co2Sensor: true,
   temperatureSensor: true,
   humiditySensor: true,
-  germShield: false,
+  germShield: true,
   nightMode: false,
 };
 
-export const PLATFORM_NAME = "blueair-plugin";
+export const PLATFORM_NAME = "BlueairHomebridgePlugin";
+// The platform name before version 1.2.22, except in 1.0.0
+export const FORMER_PLATFORM_NAME = "blueair-plugin";
 export const PLUGIN_NAME = "homebridge-blueair-plugin";
 
 /**

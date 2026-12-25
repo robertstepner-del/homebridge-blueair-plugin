@@ -40,8 +40,16 @@ function mockClient() {
 
 function setup(t, open) {
   const warnings = [];
-  const logger = { debug() {}, warn: (...args) => warnings.push(args) };
-  const api = new Api("", "", Region.US, logger, { ids: [], onSample() {} });
+  const restored = [];
+  const logger = {
+    debug() {},
+    warn: (...args) => warnings.push(args),
+    info: (...args) => restored.push(args),
+  };
+  const api = new Api("", "", Region.US, logger, Region.US, {
+    isNeeded: (_, state) => "HumidityTarget" in state,
+    onSample() {},
+  });
   const feed = api.humidityFeed;
   t.mock.method(feed, "open", open);
   t.after(() => api.close());
@@ -65,7 +73,7 @@ function setup(t, open) {
     ],
   });
   const poll = () => api.getDeviceStatus("account", ["humidifier", "purifier"]);
-  return { feed, poll, sensors, warnings };
+  return { api, feed, poll, sensors, warnings, restored };
 }
 
 test("supplies missing humidifier humidity without changing target or REST readings", async (t) => {
@@ -123,11 +131,13 @@ test(
   },
 );
 
-test("setup and client failures warn once until a successful connection", async (t) => {
+test("setup and client failures warn once until a reading arrives", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
   const client = mockClient();
   const error = new Error("wss://example.invalid/?token=private");
   let fail = true;
-  const { poll, warnings, feed } = setup(t, () => {
+  const { poll, warnings, restored, feed } = setup(t, () => {
     if (fail) throw error;
     return client;
   });
@@ -138,8 +148,20 @@ test("setup and client failures warn once until a successful connection", async 
   await poll();
   client.emit("close");
   assert.deepEqual(warnings, [warning]);
+  // Subscribing again is not a recovery: the same outage stays one warning.
   client.emit("connect");
   client.emit("error", error);
+  client.emit("close");
+  assert.deepEqual(warnings, [warning]);
+  assert.deepEqual(restored, []);
+  client.emit("connect");
+  sample(client, "humidifier", 47);
+  assert.deepEqual(restored, [["MQTT humidity feed restored."]]);
+  // A drop while the reading is still fresh is not reported.
+  client.emit("error", error);
+  client.emit("close");
+  assert.deepEqual(warnings, [warning]);
+  now = 120_000;
   client.emit("close");
   assert.deepEqual(warnings, [warning, warning]);
   client.emit("connect");
@@ -203,9 +225,8 @@ test("write-triggered reauthentication resumes humidity before a failed status p
     "",
     Region.US,
     { debug() {}, warn: assert.fail },
-    {
-      onSample() {},
-    },
+    Region.US,
+    { isNeeded: () => true, onSample() {} },
   );
   t.after(() => api.close());
   const feed = api.humidityFeed;
@@ -257,9 +278,11 @@ test("write-triggered reauthentication resumes humidity before a failed status p
 });
 
 test("SUBACK refusal, missed acknowledgement and recovery are bounded", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   const client = mockClient();
-  const { feed, warnings } = setup(t, () => client);
+  const { feed, warnings, restored } = setup(t, () => client);
   const callbacks = [];
   client.subscribe = (_, cb) => callbacks.push(cb);
   client.stream = { destroy: () => client.emit("close") };
@@ -273,14 +296,120 @@ test("SUBACK refusal, missed acknowledgement and recovery are bounded", (t) => {
   callbacks.shift()(null, [{ qos: 0 }]);
   t.mock.timers.tick(60_000);
   t.mock.timers.tick(10_000);
-  assert.deepEqual(warnings, [warning, warning]);
+  // One accepted subscription with no reading does not end the outage.
+  assert.deepEqual(warnings, [warning]);
   client.emit("connect");
   callbacks.shift()(null, [{ qos: 0 }]); // expired attempt
   callbacks.shift()(new Error("private"));
-  assert.equal(warnings.length, 2);
+  assert.equal(warnings.length, 1);
   sample(client, "a", 43);
+  assert.equal(restored.length, 1);
   client.emit("close");
-  assert.deepEqual(warnings, [warning, warning, warning]);
+  assert.deepEqual(warnings, [warning]);
+  now = 120_000;
+  client.emit("close");
+  assert.deepEqual(warnings, [warning, warning]);
+});
+
+test("a feed that drops after every subscription warns once", (t) => {
+  const client = mockClient();
+  const { feed, warnings } = setup(t, () => client);
+  feed.watch(["a"]);
+  for (let i = 0; i < 8; i++) {
+    client.emit("connect"); // the mock acknowledges the subscription
+    client.emit("close");
+  }
+  assert.deepEqual(warnings, [warning]);
+});
+
+test("a subscribed feed that sends no humidity is reported", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const client = mockClient();
+  const { feed, warnings, restored } = setup(t, () => client);
+  feed.watch(["a", "b"]);
+  client.emit("connect");
+  sample(client, "a", 40); // one of two devices is not enough
+  for (const at of [60_000, 119_999]) {
+    t.mock.timers.tick(at - now);
+    now = at;
+  }
+  assert.deepEqual(warnings, []);
+  now = 120_000;
+  t.mock.timers.tick(60_001);
+  assert.deepEqual(warnings, [warning]);
+  sample(client, "a", 41);
+  assert.deepEqual(restored, []);
+  sample(client, "b", 50);
+  assert.equal(restored.length, 1);
+});
+
+test("repeated refusals ask for a new login at most once an hour", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const client = mockClient();
+  const { api, feed } = setup(t, () => client);
+  api.last_login = 1;
+  let asked = 0;
+  const reset = feed.onAuthStale;
+  feed.onAuthStale = () => {
+    asked++;
+    reset();
+  };
+  feed.watch(["a"]);
+  client.emit("close");
+  client.emit("close");
+  assert.equal(asked, 0);
+  client.emit("close");
+  assert.equal(asked, 1);
+  assert.equal(api.last_login, 0); // the next API call logs in again
+  for (let i = 0; i < 6; i++) client.emit("close");
+  assert.equal(asked, 1);
+  now = 3_600_000;
+  for (let i = 0; i < 3; i++) client.emit("close");
+  assert.equal(asked, 2);
+  // Readings between drops mean the credentials are fine.
+  now *= 2;
+  for (let i = 0; i < 6; i++) {
+    sample(client, "a", 40);
+    client.emit("close");
+  }
+  assert.equal(asked, 2);
+});
+
+test("a throttled login keeps the rate limit wording and hides the body", async (t) => {
+  const { api } = setup(t, mockClient);
+  delete api.apiCall;
+  const calls = [];
+  const reply = { status: 429, body: { message: "Too many calls" } };
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(url);
+    return {
+      status: reply.status,
+      statusText: "x",
+      text: async () => JSON.stringify(reply.body),
+    };
+  });
+  const secret = { message: "too many calls", token: "private" };
+  await assert.rejects(api.getAwsAccessToken("jwt"), (error) => {
+    assert.match(error.message, /rate limit/);
+    assert.doesNotMatch(error.message, /Too many calls|private/);
+    return true;
+  });
+  assert.equal(calls.length, 1); // a rate limit is not retried
+  Object.assign(reply, { status: 400, body: secret });
+  await assert.rejects(api.getAwsAccessToken("jwt"), (error) => {
+    assert.match(error.message, /rate limit/);
+    assert.doesNotMatch(error.message, /private/);
+    return true;
+  });
+  Object.assign(reply, { status: 200 });
+  await assert.rejects(api.getAwsAccessToken("jwt"), (error) => {
+    assert.match(error.message, /rate limit/);
+    assert.doesNotMatch(error.message, /private/);
+    return true;
+  });
 });
 
 // Exercise the real HAP JSON and HTTP status paths without publishing a bridge.
@@ -334,6 +463,7 @@ test("Homebridge controls remain usable before, during and after live readings",
     .addService(S.HumidifierDehumidifier, "Bedroom")
     .getCharacteristic(C.TargetHumidifierDehumidifierState)
     .updateValue(1);
+  cached.addService(S.AirPurifier, "Bedroom"); // cached before it was a humidifier
   const tile = cached.addService(S.HumiditySensor, "Humidity", "Humidity");
   tile.getCharacteristic(C.CurrentRelativeHumidity).updateValue(78);
   platform.configureAccessory(cached);
@@ -341,7 +471,7 @@ test("Homebridge controls remain usable before, during and after live readings",
   const feed = aws.humidityFeed;
   const client = mockClient();
   t.mock.method(feed, "open", () => client);
-  aws.login = async () => feed.setAuth(login);
+  feed.setAuth(login);
   aws.checkTokenExpiration = async () => {};
   const sensors = [];
   const writes = [];
@@ -375,6 +505,7 @@ test("Homebridge controls remain usable before, during and after live readings",
   await platform.getInitialDeviceStates();
   const accessory = cached._associatedHAPAccessory;
   const main = cached.getService(S.HumidifierDehumidifier);
+  assert.equal(cached.getService(S.AirPurifier), undefined);
   assert.equal(cached.getServiceById(S.HumiditySensor, "Humidity"), tile);
   accessory.aid = 1;
   let iid = 1;
@@ -400,22 +531,24 @@ test("Homebridge controls remain usable before, during and after live readings",
   ].map((key) => main.getCharacteristic(key));
   fields.push(tile.getCharacteristic(C.CurrentRelativeHumidity));
   const ids = fields.map((c) => "1." + c.iid);
-  async function check(humidity) {
+  // A missing reading keeps the last one, as null makes the Home app show
+  // "No Response" for the whole accessory.
+  async function check(humidity, isCurrent = true) {
     const { status, body } = await hapRequest(server, "GET", ids);
     assert.equal(status, 200);
     const values = fields.map(
       (c) => body.characteristics.find((r) => r.iid === c.iid).value,
     );
     assert.deepEqual(values, [humidity, 1, 2, 1, 50, humidity]);
-    for (const c of [fields[0], fields[5]]) {
-      assert.equal(c.statusCode, 0);
-      assert.equal((await c.toHAP(undefined, true)).value, humidity);
-      assert.equal((await c.toHAP(undefined, false)).value, humidity);
-    }
+    assert.equal(tile.getCharacteristic(C.StatusActive).value, isCurrent);
   }
-  await check(null);
+  await check(78, false); // from the cache
   const changes = [];
-  fields[0].on("change", ({ newValue }) => changes.push(newValue));
+  fields[0].on("change", ({ oldValue, newValue }) => {
+    if (newValue !== oldValue) {
+      changes.push(newValue);
+    }
+  });
   sample(client, "a", 47);
   assert.deepEqual(changes, [47]);
   await check(47);
@@ -427,15 +560,14 @@ test("Homebridge controls remain usable before, during and after live readings",
   t.mock.timers.tick(29_999);
   await check(47);
   now++;
-  assert.equal(await fields[0].handleGetRequest(), null); // even before the timer runs
   t.mock.timers.tick(1);
-  assert.deepEqual(changes, [47, null]);
-  await check(null);
+  assert.deepEqual(changes, [47]);
+  await check(47, false);
   sample(client, "a", 0);
   await check(0);
   now += 120_000;
   t.mock.timers.tick(120_000);
-  await check(null);
+  await check(0, false);
   const write = await hapRequest(server, "PUT", [], {
     characteristics: [{ aid: 1, iid: fields[1].iid, value: 0 }],
   });

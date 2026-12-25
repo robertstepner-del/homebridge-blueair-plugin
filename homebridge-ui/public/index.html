@@ -28,12 +28,28 @@
             <div class="mb-3">
               <label for="region" class="form-label">Region</label>
               <select class="form-select" id="region">
+                <option value="">Find my region</option>
                 <option value="Default (all other regions)">Default (all other regions)</option>
                 <option value="Australia">Australia</option>
                 <option value="China">China</option>
-                <option value="Russia">Russia</option>
                 <option value="USA">USA/Canada</option>
               </select>
+              <div class="form-text">
+                "Find my region" tries USA, Default (Europe) and Australia, with one login each. Pick China by hand.
+              </div>
+           </div>
+            <div class="mb-3">
+              <label for="cloudRegion" class="form-label">Device Region (optional)</label>
+              <select class="form-select" id="cloudRegion">
+                <option value="">Same as Region</option>
+                <option value="Default (all other regions)">Default (all other regions)</option>
+                <option value="Australia">Australia</option>
+                <option value="China">China</option>
+                <option value="USA">USA/Canada</option>
+              </select>
+              <div class="form-text">
+                Change this only if devices are missing here, or if login works but changes made in the Home app do not reach the device.
+              </div>
            </div>
            <button class="btn btn-primary btn-login" type="submit" id="discoverBtn" style="border: 0;">
             Discover Devices on account
@@ -83,15 +99,20 @@
      * Initialize Javascript supporting code
      */
     const REQUEST_TIMEOUT_MS = 15000;
-    const withTimeout = (promise, label) => {
+    // Several calls to Blueair, which can take 20 seconds each
+    const CLOUD_TIMEOUT_MS = 180000;
+    const withTimeout = (promise, label, ms = REQUEST_TIMEOUT_MS) => {
       let timeoutId;
       const timeout = new Promise((_, reject) => {
         timeoutId = setTimeout(() => {
-          reject(new Error(`${label} timed out after ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s`));
-        }, REQUEST_TIMEOUT_MS);
+          reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`));
+        }, ms);
       });
       return Promise.race([promise, timeout]).finally(() => clearTimeout(timeoutId));
     };
+
+    // A failed request is rejected with a plain object that has a message
+    const errorText = (e) => (e && e.message) || String(e);
 
     window.addEventListener('error', (event) => {
       try {
@@ -105,8 +126,7 @@
     window.addEventListener('unhandledrejection', (event) => {
       try {
         homebridge.hideSpinner();
-        const reason = event.reason instanceof Error ? event.reason.message : String(event.reason);
-        homebridge.toast.error(`UI error: ${reason}`);
+        homebridge.toast.error(`UI error: ${errorText(event.reason)}`);
       } catch {
         // no-op
       }
@@ -140,7 +160,7 @@
         }
       }
 
-      debugLog(`Plugin Config:\n${JSON.stringify(configuration, null, 2)}`);
+      debugLog(`Plugin Config:\n${JSON.stringify({ ...configuration, password: '***' }, null, 2)}`);
       configuration = await withTimeout(
         homebridge.request('/mergeToDefault', { config: configuration }),
         'Merging config defaults'
@@ -181,11 +201,12 @@
       let newObject = {};
       for (const [k, v] of Object.entries(object)) {
         if (k === 'devices') {
-          newObject[k] = v.map((device) => {
+          // An entry without an id is an empty row that the form adds by itself
+          newObject[k] = (Array.isArray(v) ? v : []).filter((device) => device && device.id).map((device) => {
             return filterOutDefaults(device, defaultDeviceConfig);
           });
         } else if (typeof v === 'object' && v !== null) {
-          newObject[k] = filterOutDefaults(v, defaults[k]);
+          newObject[k] = filterOutDefaults(v, (defaults && defaults[k]) || {});
         } else if (typeof defaults === 'object' && k in defaults && v === defaults[k]) {
           continue;
         } else {
@@ -203,18 +224,36 @@
       const configForm = homebridge.createForm(configSchema, configuration);
       configForm.onChange(async (changes) => {
         changes = filterOutDefaults(changes, defaultConfig);
-        debugLog(`[createForm] Config changes:\n${JSON.stringify(changes, null, 2)}`);
+        debugLog(`[createForm] Config changes:\n${JSON.stringify({ ...changes, password: '***' }, null, 2)}`);
         await homebridge.updatePluginConfig([changes]);
       });
     }
 
+    /*********************************************************************
+     * updateConfig
+     * Show the configuration in the form and hand it to Homebridge, so that
+     * the Save button stores it. Does not save to config.json
+     */
+    async function updateConfig() {
       createForm(configSchema, configuration);
+      await homebridge.updatePluginConfig([filterOutDefaults(configuration, defaultConfig)]);
+    }
+
+      createForm(configSchema, configuration);
+      document.getElementById('username').value = configuration.username || '';
+      document.getElementById('password').value = configuration.password || '';
+      const regionSelect = document.getElementById('region');
+      const cloudRegionSelect = document.getElementById('cloudRegion');
+      // The region is only known once an account has been set up
+      regionSelect.value = configuration.accountUuid ? configuration.region : '';
+      if (regionSelect.selectedIndex === -1) {
+        regionSelect.value = '';
+      }
+      cloudRegionSelect.value = configuration.cloudRegion || '';
       
-      // If configuration already has credentials, collapse the discover section
-      if (configuration.username && configuration.accountUuid) {
-        const discoverBtn = document.getElementById('discoverBtn');
-        const discoverSection = document.getElementById('discoverDevices');
-        const collapseInstance = new bootstrap.Collapse(discoverSection, {
+      // Open the discover section until an account has been set up
+      if (!(configuration.username && configuration.accountUuid)) {
+        new bootstrap.Collapse(document.getElementById('discoverDevices'), {
           toggle: true
         });
       }
@@ -227,7 +266,6 @@
 
       const username = document.getElementById('username').value.trim();
       const password = document.getElementById('password').value;
-      const region = document.getElementById('region').value;
       const discoverBtn = document.getElementById('discoverBtn');
 
       // Validate inputs
@@ -249,10 +287,16 @@
       homebridge.showSpinner();
 
       try {
-         const devices = await withTimeout(
-           homebridge.request('/discover', { username, password, region }),
-           'Discovering devices'
+         if (!regionSelect.value) {
+           cloudRegionSelect.value = '';
+         }
+         const cloudRegion = cloudRegionSelect.value;
+         const { region, devices } = await withTimeout(
+           homebridge.request('/discover', { username, password, region: regionSelect.value, cloudRegion }),
+           'Discovering devices',
+           CLOUD_TIMEOUT_MS
          );
+         regionSelect.value = region;
          debugLog(`Discovered devices:\n${JSON.stringify(devices, null, 2)}`);
          
          if (!devices || devices.length === 0) {
@@ -282,26 +326,45 @@
            throw new Error('Could not determine account UUID from devices');
          }
 
-         configuration.username = username;
-         configuration.password = password;
-         configuration.region = region;
-         configuration.accountUuid = accountUuid;
+         const applyAccount = () => {
+           configuration.username = username;
+           configuration.password = password;
+           configuration.region = region;
+           if (cloudRegion) {
+             configuration.cloudRegion = cloudRegion;
+           } else {
+             delete configuration.cloudRegion;
+           }
+           configuration.accountUuid = accountUuid;
+         };
+         applyAccount();
+         // Keep the account, also when no device is added below
+         await updateConfig();
 
-         const initialStates = await withTimeout(
-           homebridge.request('/getInitialDeviceStates', { accountUuid, uuids: devices.map((d) => d.uuid) }),
-           'Loading device states'
-         );
+         // The device names come with the states. Without them the devices
+         // are listed by id.
+         let initialStates = [];
+         try {
+           initialStates = await withTimeout(
+             homebridge.request('/getInitialDeviceStates', { accountUuid, uuids: devices.map((d) => d.uuid) }),
+             'Loading device states',
+             CLOUD_TIMEOUT_MS
+           );
+         } catch (e) {
+           homebridge.toast.warning(`Could not load the device names: ${errorText(e)}`);
+         }
 
          devices.forEach((device) => {
            const state = initialStates.find((s) => s.id === device.uuid);
            if (!state) {
              debugLog(`Warning: No state found for device ${device.uuid}`);
-             return;
            }
+           // A device that is offline can come without its name
+           const deviceName = (state && state.name) || device.uuid;
            
            const tr = table.insertRow();
            const td = tr.insertCell();
-           td.appendChild(document.createTextNode(state.name));
+           td.appendChild(document.createTextNode(deviceName));
            td.setAttribute('scope', 'row');
 
            tr.insertCell().appendChild(document.createTextNode(device.uuid));
@@ -319,16 +382,27 @@
                // Add button clicked...
                const newDevice = {
                  id: device.uuid,
-                 name: state.name
+                 name: deviceName
                };
 
-               configuration.devices.push({
-                 ...defaultDeviceConfig,
-                 ...newDevice
-               });
+               // Start from the settings as they are now, so that changes made
+               // in the form since the discovery are kept
+               const latestConfig = await homebridge.getPluginConfig();
+               configuration = await withTimeout(
+                 homebridge.request('/mergeToDefault', { config: latestConfig.length > 0 ? latestConfig[0] : {} }),
+                 'Merging config defaults'
+               );
+               applyAccount();
+
+               if (!configuration.devices.find((d) => d.id === device.uuid)) {
+                 configuration.devices.push({
+                   ...defaultDeviceConfig,
+                   ...newDevice
+                 });
+               }
                debugLog(`Adding new device:\n${JSON.stringify({ ...defaultDeviceConfig, ...newDevice }, null, 2)}`);
                // refresh view
-               createForm(configSchema, configuration);
+               await updateConfig();
 
                addCell.removeChild(button);
                addCell.appendChild(document.createTextNode('Added'));
@@ -343,8 +417,7 @@
          homebridge.toast.success(`Found ${devices.length} device(s)`);
 
       } catch (e) {
-        const errorMsg = e instanceof Error ? e.message : String(e);
-        homebridge.toast.error(`Discovery failed: ${errorMsg}`);
+        homebridge.toast.error(`Discovery failed: ${errorText(e)}`);
       } finally {
         homebridge.hideSpinner();
         discoverBtn.disabled = false;
@@ -353,9 +426,8 @@
 
       });
     } catch (e) {
-      const errorMsg = e instanceof Error ? e.message : String(e);
       console.error(e);
-      homebridge.toast.error(`UI init failed: ${errorMsg}`);
+      homebridge.toast.error(`UI init failed: ${errorText(e)}`);
     } finally {
       homebridge.hideSpinner();
     }

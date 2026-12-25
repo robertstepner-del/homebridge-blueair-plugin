@@ -1,8 +1,9 @@
 {
-  "pluginAlias": "blueair-plugin",
+  "pluginAlias": "BlueairHomebridgePlugin",
   "pluginType": "platform",
   "customUi": true,
   "singular": true,
+  "dynamicSchemaVersion": 1,
   "headerDisplay": "Use the **Discover Devices** button above to sign in to your BlueAir account and automatically configure your devices. Do not manually fill in these fields.",
   "schema": {
     "type": "object",
@@ -26,9 +27,15 @@
         "title": "Region",
         "description": "Region for BlueAir account. This should be filled in automatically in the discovery process.",
         "type": "string",
-        "enum": ["Default (all other regions)", "Australia", "China", "Russia", "USA"],
+        "enum": ["Default (all other regions)", "Australia", "China", "USA"],
         "default": "Default (all other regions)",
         "required": true
+      },
+      "cloudRegion": {
+        "title": "Device Region",
+        "description": "Only needed when your devices are held in a different region than your login. Try 'Default (all other regions)' if login works but changes made in the Home app do not reach the device. Leave empty to use the region above.",
+        "type": "string",
+        "enum": ["Default (all other regions)", "Australia", "China", "USA"]
       },
       "accountUuid": {
         "title": "Account UUID",
@@ -77,6 +84,11 @@
               "title": "Serial Number",
               "type": "string"
             },
+            "room": {
+              "title": "Room",
+              "description": "Added to the accessory name, for example 'Humidifier Bedroom'.",
+              "type": "string"
+            },
             "showFanTile": {
               "title": "Show Fan Tile",
               "description": "Adds a separate Fan control tile for better visibility in Home app (Humidifiers).",
@@ -106,6 +118,11 @@
               "description": "Toggles if the LED switch service is created with the accessory.",
               "type": "boolean"
             },
+            "nightLight": {
+              "title": "Night Light",
+              "description": "Toggles if the night light service is created with the accessory.",
+              "type": "boolean"
+            },
             "airQualitySensor": {
               "title": "Air Quality Sensor",
               "description": "Toggles if the air quality sensor service is created with the accessory. (Air Purifiers only)",
@@ -133,7 +150,7 @@
             },
             "nightMode": {
               "title": "Night Mode",
-              "description": "Toggles if the night mode switch service is created with the accessory.",
+              "description": "Toggles if the night mode switch service is created with the accessory. (Combined purifier and humidifier devices only)",
               "type": "boolean"
             }
           }
@@ -150,7 +167,7 @@
           "expandable": true,
           "expanded": true,
           "title": "Common Settings",
-          "items": ["name", "username", "password", "region", "accountUuid", "verboseLogging", "uiDebug", "pollingInterval"]
+          "items": ["name", "username", "password", "region", "cloudRegion", "accountUuid", "verboseLogging", "uiDebug", "pollingInterval"]
         },
         {
           "key": "devices",
@@ -161,13 +178,16 @@
             "devices[].name",
             "devices[].model",
             "devices[].serialNumber",
+            "devices[].room",
             "devices[].showFanTile",
             "devices[].defaultTargetHumidity",
             "devices[].targetHumidityAttribute",
             "devices[].filterChangeLevel",
             "devices[].led",
+            "devices[].nightLight",
             "devices[].airQualitySensor",
             "devices[].temperatureSensor",
+            "devices[].humiditySensor",
             "devices[].germShield",
             "devices[].nightMode"
           ]

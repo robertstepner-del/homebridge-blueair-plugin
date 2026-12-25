@@ -24,7 +24,7 @@ sudo npm install -g homebridge-blueair-plugin
 2. Go to **Plugins** → Find **Homebridge BlueAir Plugin**
 3. Click **Settings** (gear icon)
 4. Click **"Discover devices"**
-5. Enter your BlueAir account credentials and select your region
+5. Enter your BlueAir account credentials. Leave the region on "Find my region", or pick it yourself
 6. Click **"Discover Devices on account"**
 7. Click **Add** next to each device you want to control
 8. Save the configuration and restart Homebridge
@@ -33,6 +33,7 @@ sudo npm install -g homebridge-blueair-plugin
 
 - **Air Purifiers** - BlueAir WiFi-connected air purifiers (e.g., Blue 3210i, HealthProtect series)
 - **Humidifiers** - BlueAir humidifier devices
+- **Combined purifiers and humidifiers** - BlueAir 2-in-1 and 2-in-1 Pro, shown as a purifier and a humidifier in one accessory
 
 > [!NOTE]
 > This plugin only supports devices with cloud connectivity via AWS. Classic/legacy BlueAir devices are not supported.
@@ -60,13 +61,11 @@ The plugin supports the following sensors when available on your device:
 
 | Sensor | Description |
 |--------|-------------|
-| PM 1.0 / PM 2.5 / PM 10 | Particulate matter sensors |
+| PM 2.5 / PM 10 | Particulate matter sensors |
 | Temperature | Ambient temperature |
 | Humidity | Relative humidity |
 | VOC | Volatile organic compounds |
-| Formaldehyde (HCHO) | Formaldehyde concentration |
-| CO₂ | Carbon dioxide levels |
-| Air Quality Index | Calculated AQI from PM2.5 |
+| Air Quality Index | Calculated from PM2.5, PM10 and VOC |
 
 ### Filter Maintenance
 - Filter life level monitoring
@@ -76,22 +75,27 @@ The plugin supports the following sensors when available on your device:
 
 | Option | Description |
 |--------|-------------|
-| **Region** | BlueAir server region (Default/EU, Australia, China, Russia, USA) |
+| **Region** | BlueAir server region (Default/EU, Australia, China, USA) |
+| **Device Region** | Region that holds your devices, if it differs from your login region. Try Default/EU if login works but Home app changes do not reach the device |
 | **Polling Interval** | API polling interval in seconds (default: 120) |
 | **Verbose Logging** | Enable detailed logging for troubleshooting |
 | **LED Service** | Show LED brightness as a lightbulb tile |
 | **Air Quality Sensor** | Show air quality sensor service |
 | **Temperature Sensor** | Show temperature sensor service |
 | **Germ Shield** | Show germ shield switch (air purifiers) |
-| **Night Mode** | Show night mode switch |
-| **Filter Change Level** | Percentage threshold for filter change alert |
+| **Night Mode** | Show night mode switch (combined purifier and humidifier devices) |
+| **Night Light** | Show night light as a lightbulb tile |
+| **Filter Change Level** | Filter life left, in percent, at which the filter change alert shows (default: 10) |
+
+## Login Problems
+
+When BlueAir rejects a login, the plugin waits 30 minutes before the next attempt, and longer after each further rejection, up to 6 hours. Repeated failed logins lock the account. Correct the username, password or region in the plugin settings, then restart Homebridge to try again right away.
 
 ## Automatic Device Detection
 
 The plugin automatically detects device capabilities based on:
-1. **API Device Type** - Device type information from BlueAir API
-2. **Model Name** - Pattern matching against known device models
-3. **State Keys** - Available state keys reported by the device
+1. **State Keys** - Available state keys reported by the device. A device that reports a water level or a target humidity is set up as a humidifier
+2. **Model Name** - Pattern matching against the model or name in the settings, for devices that the state keys do not tell apart
 
 This allows the plugin to intelligently enable/disable features based on what your specific device supports.
 
