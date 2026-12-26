@@ -47,7 +47,8 @@ sudo npm install -g homebridge-blueair-plugin
 - Child lock (lock physical controls)
 - LED brightness control (as lightbulb service)
 - Germ Shield mode (when supported)
-- Night mode for quiet operation
+- Night mode for quiet operation, at 25% of the fan slider (ComfortPure has none, 25% is its lowest speed)
+- Mini Restful: the night light as a dimmer, and its three fan speeds at 50, 75 and 100%. It has no auto mode
 
 ### Humidifier Controls
 - Power on/off
@@ -55,6 +56,7 @@ sudo npm install -g homebridge-blueair-plugin
 - Target humidity (30-80%), which also turns Auto on
 - Water level monitoring
 - Auto, Night Mode and Night Light as their own tiles, named after the device ("Auto Humidifier"). In Auto the device picks the fan speed
+- Wick Dry as its own on/off tile. It is also on while the device dries the wick by itself
 - Display brightness as its own tile (off by default)
 - Water tank sensor (off by default). HomeKit has no sensor for water, so it is a contact sensor: open is empty, closed is filled
 
@@ -62,7 +64,7 @@ sudo npm install -g homebridge-blueair-plugin
 - The purifier and the humidifier are two tiles, with the fan slider on the purifier and the target humidity on the humidifier ("Humidifier Bedroom")
 - Auto is in the menu of the purifier, and is shared by both
 - Night Mode, DermaSense and Mood Light as their own tiles. The 2-in-1 Pro only has Auto, Night Mode and DermaSense while it humidifies, so they turn the humidifier on
-- Water tank sensor, as for humidifiers (off by default)
+- Wick Dry and the water tank sensor, as for humidifiers
 
 The tiles are separate accessories, so the Home app may put new ones in the default room. Move them to the room of the device once.
 
@@ -77,6 +79,9 @@ The plugin supports the following sensors when available on your device:
 | VOC | Volatile organic compounds |
 | Air Quality Index | Calculated from PM2.5, PM10 and VOC |
 
+### Live Updates
+Devices send their readings every few seconds, and a change made at the device or in the Blueair app shows in the Home app right away. Without that connection the plugin keeps polling.
+
 ### Filter Maintenance
 - Filter life level monitoring
 - Filter change indicator with configurable threshold
@@ -87,12 +92,13 @@ The plugin supports the following sensors when available on your device:
 |--------|-------------|
 | **Region** | BlueAir server region (Default/EU, Australia, China, USA) |
 | **Device Region** | Region that holds your devices, if it differs from your login region. Try Default/EU if login works but Home app changes do not reach the device |
-| **Polling Interval** | API polling interval in seconds (default: 120) |
+| **Polling Interval** | API polling interval in seconds (default: 120). Changes and readings arrive within seconds by themselves, so there is no need to lower it |
 | **Verbose Logging** | Enable detailed logging for troubleshooting |
 | **LED Service** | Show LED brightness as a lightbulb tile (not for humidifiers) |
 | **Show Auto Tile** | Show the Auto on/off tile (humidifiers, default: on) |
 | **Show Night Mode Tile** | Show the Night Mode on/off tile (humidifiers and 2-in-1s, default: on) |
 | **Show DermaSense Tile** | Show the DermaSense on/off tile (2-in-1s, default: on) |
+| **Show Wick Dry Tile** | Show the wick drying on/off tile (humidifiers and 2-in-1s, default: on) |
 | **Show Night Light Tile** | Show the Night Light tile (humidifiers, default: on) |
 | **Show Mood Light Tile** | Show the Mood Light tile (2-in-1s, default: on) |
 | **Show Display Tile** | Show display brightness as a light tile (humidifiers, default: off) |
@@ -106,6 +112,8 @@ The plugin supports the following sensors when available on your device:
 ## Login Problems
 
 When BlueAir rejects a login, the plugin waits 30 minutes before the next attempt, and longer after each further rejection, up to 6 hours. Repeated failed logins lock the account. Correct the username, password or region in the plugin settings, then restart Homebridge to try again right away.
+
+When BlueAir gets too many calls, it can say how long to wait. The plugin sends nothing until then, so changes in the Home app fail for that time.
 
 ## Automatic Device Detection
 

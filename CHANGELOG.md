@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.1.0
+
+### Live updates
+- Changes made on the device or in the Blueair app show up in the Home app within seconds, for all states and sensors. Before, only humidity was live and the rest waited for the next poll
+- The plugin still polls at the set interval. If live updates are not available, polling carries on alone
+
+### Humidifiers and 2-in-1 devices
+- New: Wick Dry, an on/off tile that starts or stops drying the wick, and shows when the device does it by itself. A setting hides it. The new tile can land in the default room
+
+### Mini Restful
+- New: the night light, as a dimmer from 0 to 100%. The Night Light setting hides it
+- The fan slider sets the three fan speeds of the device at 50, 75 and 100%. 25% is still night mode
+- Auto is gone from the menu, because the device has no auto mode
+
+### Other
+- When Blueair limits the number of calls, the plugin waits as long as Blueair asks before it tries again, up to an hour
+- A mood light with a level from 0 to 100% turns on at its last level, also after a restart
+- A rate limit at the login service no longer counts as a wrong password
+
 ## v2.0.0
 
 ### Breaking change

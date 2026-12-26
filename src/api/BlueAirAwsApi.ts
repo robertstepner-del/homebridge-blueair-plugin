@@ -14,8 +14,14 @@ import {
   TELEMETRY_MAX_AGE,
   getAwsConfig,
 } from "./Consts";
+import {
+  RateLimitError,
+  getRetryAt,
+  isRateLimitBody,
+  isRateLimitStatus,
+} from "./RateLimit";
 import { Mutex } from "async-mutex";
-import { HumidityFeed, HumiditySample, validHumidity } from "./HumidityFeed";
+import { LiveFeed } from "./LiveFeed";
 
 export type BlueAirDeviceDiscovery = {
   mac: string;
@@ -50,7 +56,9 @@ export type BlueAirDeviceState = {
   wlevel?: number; // Water level (0-100)
   autorh?: number; // Auto target relative humidity
   wickusage?: number; // Wick filter usage
+  wickdrys?: boolean; // Drying the wick right now
   nlbrightness?: number; // Night light brightness
+  nlstepless?: number; // Night light brightness of Mini Restful (0-100)
   [key: string]: string | number | boolean | undefined;
 };
 
@@ -76,7 +84,12 @@ export type BlueAirDeviceStatus = {
   hardware?: string;
   state: BlueAirDeviceState;
   sensorData: BlueAirDeviceSensorData;
-  mqttHumidityAt?: number;
+};
+
+/** Gets what a device sends between two status requests. */
+export type LiveListener = {
+  onReadings: (id: string, readings: BlueAirDeviceSensorData) => void;
+  onStates: (id: string, states: Record<string, unknown>) => void;
 };
 
 type BlueAirSetStateBody = {
@@ -120,8 +133,8 @@ class RefusedError extends Error {}
 /** The cloud did not accept the access token. */
 class UnauthorizedError extends RefusedError {}
 
-const isRateLimitBody = (body: string): boolean =>
-  /too many calls|rate limit/i.test(body);
+export const validHumidity = (value: unknown): value is number =>
+  typeof value === "number" && value >= 0 && value <= 100;
 
 type DeviceInfo = BlueAirDeviceStatusResponse["deviceInfo"][number];
 
@@ -133,7 +146,9 @@ const toReadings = (
     sensors
       .filter(
         ([name, value]) =>
-          name in BlueAirDeviceSensorDataMap && (value ?? "") !== "",
+          name in BlueAirDeviceSensorDataMap &&
+          (value ?? "") !== "" &&
+          Number.isFinite(Number(value)),
       )
       .map(([name, value]) => [
         BlueAirDeviceSensorDataMap[name],
@@ -163,6 +178,10 @@ export default class BlueAirAwsApi {
   private pendingLogin?: Promise<void>;
   private rejectedLogins = 0;
   private lastRejection?: LoginRejectedError;
+  /** Time (ms since epoch) until which Blueair wants no calls. */
+  private limitedUntil = 0;
+  /** The same for logins. A valid token works on during that time. */
+  private loginLimitedUntil = 0;
 
   private mutex: Mutex;
 
@@ -170,7 +189,7 @@ export default class BlueAirAwsApi {
   private idToken: string;
   private userId: string;
   private blueAirApiUrl: string;
-  private readonly humidityFeed?: HumidityFeed;
+  private readonly liveFeed?: LiveFeed;
   private readonly telemetry = new Map<
     string,
     {
@@ -187,18 +206,24 @@ export default class BlueAirAwsApi {
     region: Region,
     private readonly logger: Logger,
     cloudRegion: Region = region,
-    private readonly humidity?: {
-      isNeeded: (id: string, state: BlueAirDeviceState) => boolean;
-      onSample: (id: string, sample: HumiditySample) => void;
-    },
+    listener?: LiveListener,
   ) {
     const config = getAwsConfig(cloudRegion);
-    if (humidity) {
-      this.humidityFeed = new HumidityFeed(config.awsRegion, logger);
-      this.humidityFeed.onSample = humidity.onSample;
-      // The next API call logs in again and hands the feed new credentials.
-      this.humidityFeed.onAuthStale = () => {
-        this.last_login = 0;
+    if (listener) {
+      this.liveFeed = new LiveFeed(config.awsRegion, logger);
+      this.liveFeed.onStates = listener.onStates;
+      this.liveFeed.onSensors = (id, sensors) =>
+        listener.onReadings(
+          id,
+          // The states hold the fan speed
+          toReadings(sensors.filter(([name]) => name !== "fsp0")),
+        );
+      // A new login hands the feed new credentials. If it fails, the token of
+      // the last one works on.
+      this.liveFeed.onAuthStale = () => {
+        this.login().catch((error) =>
+          this.logger.debug(`No new login for live updates: ${error}`),
+        );
       };
     }
     this.blueAirApiUrl = `https://${config.restApiId}.execute-api.${config.awsRegion}.${config.awsDomain}/prod/c`;
@@ -239,7 +264,7 @@ export default class BlueAirAwsApi {
         const isOtherRegion =
           error instanceof LoginRejectedError
             ? error.isUnknownLogin
-            : error instanceof RefusedError && !isRateLimitBody(error.message);
+            : error instanceof RefusedError;
         if (!isOtherRegion) {
           throw error;
         }
@@ -262,6 +287,7 @@ export default class BlueAirAwsApi {
    * repeated failed logins lock the account.
    */
   async login(): Promise<void> {
+    this.checkRateLimit(Math.max(this.limitedUntil, this.loginLimitedUntil));
     if (this.lastRejection && Date.now() < this.lastRejection.retryAt) {
       throw this.lastRejection;
     }
@@ -286,7 +312,21 @@ export default class BlueAirAwsApi {
         error.retryAt = Date.now() + delay;
         this.lastRejection = error;
       }
+      if (error instanceof RateLimitError) {
+        this.loginLimitedUntil = error.retryAt;
+      }
       throw error;
+    }
+  }
+
+  /** Fails without a call while Blueair wants none. */
+  private checkRateLimit(limitedUntil: number): void {
+    const wait = limitedUntil - Date.now();
+    if (wait > 0) {
+      throw new RateLimitError(
+        `API rate limit exceeded. Blueair accepts calls again in ${Math.ceil(wait / 1000)} seconds`,
+        limitedUntil,
+      );
     }
   }
 
@@ -306,7 +346,7 @@ export default class BlueAirAwsApi {
   }
 
   close(): void {
-    this.humidityFeed?.close();
+    this.liveFeed?.close();
   }
 
   async checkTokenExpiration(): Promise<void> {
@@ -396,12 +436,7 @@ export default class BlueAirAwsApi {
       },
     );
 
-    const needsHumidity = deviceStatuses.filter(
-      ({ id, state, sensorData }) =>
-        !validHumidity(sensorData.humidity) &&
-        this.humidity?.isNeeded(id, state),
-    );
-    this.humidityFeed?.watch(needsHumidity.map(({ id }) => id));
+    this.liveFeed?.watch(deviceStatuses.map(({ id }) => id));
     for (const [i, device] of data.deviceInfo.entries()) {
       const readings = await this.getTelemetry(device, accountUuid);
       const status = deviceStatuses[i];
@@ -411,12 +446,6 @@ export default class BlueAirAwsApi {
         ...readings,
         ...status.sensorData,
       };
-    }
-    for (const device of needsHumidity) {
-      // The telemetry is up to five minutes old, the feed five seconds
-      const sample = this.humidityFeed?.readSample(device.id);
-      device.sensorData.humidity = sample?.value ?? device.sensorData.humidity;
-      device.mqttHumidityAt = sample?.at;
     }
     return deviceStatuses;
   }
@@ -516,15 +545,13 @@ export default class BlueAirAwsApi {
     });
 
     if (!response.access_token) {
-      // Keep the rate limit wording the platform backs off on, not the body.
-      throw new Error(
-        isRateLimitBody(JSON.stringify(response))
-          ? "API rate limit exceeded during login"
-          : "AWS access token missing from login response",
-      );
+      // The body can hold credentials, so leave it out
+      throw isRateLimitBody(JSON.stringify(response))
+        ? new RateLimitError("API rate limit exceeded during login")
+        : new Error("AWS access token missing from login response");
     }
 
-    this.humidityFeed?.setAuth(response);
+    this.liveFeed?.setAuth(response);
     this.logger.debug("AWS access token received");
     return {
       accessToken: response.access_token,
@@ -563,9 +590,18 @@ export default class BlueAirAwsApi {
   ): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.mutex.runExclusive(() =>
-          this.send<T>(url, data, method, headers),
-        );
+        return await this.mutex.runExclusive(async () => {
+          this.checkRateLimit(this.limitedUntil);
+          try {
+            return await this.send<T>(url, data, method, headers);
+          } catch (error) {
+            // Noted before the next call in line starts
+            if (error instanceof RateLimitError) {
+              this.limitedUntil = error.retryAt;
+            }
+            throw error;
+          }
+        });
       } catch (error) {
         const { name } = error as Error;
         if (name === "TimeoutError") {
@@ -574,7 +610,11 @@ export default class BlueAirAwsApi {
             `Blueair did not answer within ${BLUEAIR_API_TIMEOUT / 1000} seconds`,
           );
         }
-        if (error instanceof RefusedError || attempt > MAX_RETRIES) {
+        if (
+          error instanceof RefusedError ||
+          error instanceof RateLimitError ||
+          attempt > MAX_RETRIES
+        ) {
           throw error;
         }
         this.logger.debug(
@@ -614,9 +654,10 @@ export default class BlueAirAwsApi {
 
     // The reply to a login can hold credentials
     const detail = url === "/login" ? "" : `, ${text}`;
-    if ([229, 429].includes(status) || isRateLimitBody(text)) {
-      throw new RefusedError(
+    if (isRateLimitStatus(status) || isRateLimitBody(text)) {
+      throw new RateLimitError(
         `API rate limit exceeded (status ${status})${detail}`,
+        getRetryAt(response),
       );
     }
     const message = `API call error with status ${status}: ${statusText}${detail}`;

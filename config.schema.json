@@ -111,6 +111,12 @@
               "type": "boolean",
               "default": true
             },
+            "showWickDryTile": {
+              "title": "Show Wick Dry Tile",
+              "description": "Adds wick drying as its own on/off tile in the Home app. It is a fan to HomeKit, like Night Mode (Humidifiers and 2-in-1s).",
+              "type": "boolean",
+              "default": true
+            },
             "showNightLightTile": {
               "title": "Show Night Light Tile",
               "description": "Adds the night light as its own tile in the Home app (Humidifiers).",
@@ -218,6 +224,7 @@
             "devices[].showAutoTile",
             "devices[].showNightModeTile",
             "devices[].showDermaSenseTile",
+            "devices[].showWickDryTile",
             "devices[].showNightLightTile",
             "devices[].showMoodLightTile",
             "devices[].showDisplayTile",

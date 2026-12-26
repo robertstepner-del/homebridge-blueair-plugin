@@ -16,6 +16,7 @@ export type TileKind =
   | "Auto"
   | "NightMode"
   | "DermaSense"
+  | "WickDry"
   | "NightLight"
   | "MoodLight"
   | "Display"
@@ -64,6 +65,13 @@ const TILES: TileDefinition[] = [
     devices: ["combo"],
     isSupported: () => true,
     isEnabled: (config) => config.showDermaSenseTile !== false,
+  },
+  {
+    kind: "WickDry",
+    name: "Wick Dry",
+    devices: ["humidifier", "combo"],
+    isSupported: (state) => "wickdrys" in state,
+    isEnabled: (config) => config.showWickDryTile !== false,
   },
   {
     kind: "NightLight",

@@ -40,6 +40,7 @@ async function start(t, states = {}, options = {}) {
     nightLight: tile("Night Light", S.Lightbulb),
     display: tile("Display", S.Lightbulb),
     tank: tile("Water Tank", S.ContactSensor),
+    wick: tile("Wick Dry", S.Fanv2),
   };
 }
 
@@ -240,6 +241,42 @@ test("the water tank sensor is open while the tank is empty", async (t) => {
   await t.test("off by default", async (t) => {
     assert.equal((await start(t)).tank, undefined);
   });
+});
+
+test("the wick is dried from a tile of its own", async (t) => {
+  for (const [name, states] of [
+    ["humidifier", {}],
+    ["2-in-1", { automode: undefined, mode: 1, hummode: true }],
+  ]) {
+    await t.test(name, async (t) => {
+      const { cloud, wick, poll } = await start(t, {
+        ...states,
+        standby: true,
+        wickdrys: false,
+      });
+      assert.equal(await get(wick, C.Active), OFF);
+      await set(wick, C.Active, ON);
+      assert.equal(await get(wick, C.Active), ON);
+      // Done, and started by the device itself
+      await poll({ states: { wickdrys: false } });
+      assert.equal(wick.getCharacteristic(C.Active).value, OFF);
+      await poll({ states: { wickdrys: true } });
+      assert.equal(wick.getCharacteristic(C.Active).value, ON);
+      await set(wick, C.Active, OFF);
+      assert.deepEqual(cloud.writes(), [
+        ["wickdrys", true],
+        ["wickdrys", false],
+      ]);
+    });
+  }
+  for (const [name, states, device] of [
+    ["not without the state", {}, {}],
+    ["switched off", { wickdrys: false }, { showWickDryTile: false }],
+  ]) {
+    await t.test(name, async (t) => {
+      assert.equal((await start(t, states, { device })).wick, undefined);
+    });
+  }
 });
 
 test("changes made on the device reach the tiles", async (t) => {

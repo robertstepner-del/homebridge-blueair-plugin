@@ -1,6 +1,13 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { hap, advance, flush, get, setup } = require("./helpers.cjs");
+const {
+  hap,
+  advance,
+  flush,
+  get,
+  setup,
+  startPlatform,
+} = require("./helpers.cjs");
 
 const { Service: S, Characteristic: C } = hap;
 const { AUTO, MANUAL } = C.TargetAirPurifierState;
@@ -110,6 +117,92 @@ test("presets in one state work like the usual flags", async (t) => {
     ["apsubmode", 1],
     ["fanspeed", 37],
   ]);
+});
+
+// As reported by a device (SKU 113836)
+const MINI_RESTFUL = {
+  standby: false,
+  mainmode: 0,
+  apsubmode: 1,
+  fanspeed: 51,
+  brightness: 40,
+  nlstepless: 0,
+  childlock: false,
+  filterusage: 3,
+};
+const MREST = { configuration: { hw: "mrest" } };
+
+test("Mini Restful has night mode and three fan speeds, but no auto", async (t) => {
+  const started = await setup(t, MINI_RESTFUL, MREST);
+  const purifier = started.accessory.getService(S.AirPurifier);
+  const target = purifier.getCharacteristic(C.TargetAirPurifierState);
+  assert.deepEqual(target.props.validValues, [MANUAL]);
+  assert.equal(await get(purifier, C.RotationSpeed), 75);
+  for (const [percent, writes] of [
+    [50, [["fanspeed", 11]]],
+    [75, [["fanspeed", 51]]],
+    [100, [["fanspeed", 91]]],
+    [25, [["apsubmode", 3]]],
+    [
+      100,
+      [
+        ["apsubmode", 1],
+        ["fanspeed", 91],
+      ],
+    ],
+  ]) {
+    assert.deepEqual(await slide(t, started, percent), writes);
+    assert.equal(await get(purifier, C.RotationSpeed), percent);
+  }
+});
+
+test("Mini Restful that was cached in auto goes to manual", async (t) => {
+  const first = await setup(t, { ...MINI_RESTFUL, nlstepless: 5 }, MREST);
+  clearTimeout(first.platform.polling);
+  const { accessory } = first;
+  const target = accessory
+    .getService(S.AirPurifier)
+    .getCharacteristic(C.TargetAirPurifierState);
+  target.setProps({ validValues: [MANUAL, AUTO] }).updateValue(AUTO);
+  await startPlatform({}, {}, [accessory]);
+  assert.equal(target.value, MANUAL);
+  assert.equal(await target.handleGetRequest(), MANUAL);
+});
+
+test("the night light of Mini Restful is a dimmer", async (t) => {
+  const { accessory, cloud, platform, poll } = await setup(
+    t,
+    MINI_RESTFUL,
+    MREST,
+  );
+  const light = accessory.getServiceById(S.Lightbulb, "NightLight");
+  const change = async (type, value) => {
+    await set(light, type, value);
+    await advance(t, 1000, 100);
+  };
+  assert.equal(await get(light, C.On), false);
+  await change(C.On, true);
+  await change(C.Brightness, 37);
+  await change(C.On, false);
+  await change(C.On, true); // at the level from before
+  assert.deepEqual(cloud.writes(), [
+    ["nlstepless", 100],
+    ["nlstepless", 37],
+    ["nlstepless", 0],
+    ["nlstepless", 37],
+  ]);
+  await poll({ states: { nlstepless: 62 } });
+  assert.equal(light.getCharacteristic(C.Brightness).value, 62);
+  assert.equal(light.getCharacteristic(C.On).value, true);
+
+  // Homebridge restarts while the light is off
+  await change(C.On, false);
+  clearTimeout(platform.polling);
+  const restarted = await startPlatform({}, {}, [accessory]);
+  cloud.calls.length = 0;
+  await change(C.On, true);
+  assert.deepEqual(cloud.writes(), [["nlstepless", 62]]);
+  clearTimeout(restarted.platform.polling);
 });
 
 test("ComfortPure uses the preset and fan speed of its main mode", async (t) => {

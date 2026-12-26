@@ -1,5 +1,4 @@
-import { validHumidity } from "./api/HumidityFeed";
-import { FullBlueAirDeviceState } from "./api/BlueAirAwsApi";
+import { FullBlueAirDeviceState, validHumidity } from "./api/BlueAirAwsApi";
 import {
   CharacteristicValue,
   PlatformAccessory,
@@ -55,6 +54,7 @@ export class BlueAirAccessory {
   private autoTile?: Service;
   private nightModeTile?: Service;
   private dermaSenseTile?: Service;
+  private wickDryTile?: Service;
   private waterTankTile?: Service;
   private readonly filters: { service: Service; state: string }[] = [];
   private readonly optionalServices = new Map<string, Service>();
@@ -102,6 +102,7 @@ export class BlueAirAccessory {
 
     // Initialize last brightness from device state
     this.lastBrightness = this.device.state.brightness || 0;
+    this.keepLightLevel();
 
     // The cache keeps the last reading over a restart
     const { CurrentRelativeHumidity } = this.platform.Characteristic;
@@ -113,6 +114,7 @@ export class BlueAirAccessory {
     // Initialize debouncers
     this.fanSpeedDebouncer = new Debouncer(DEBOUNCE_DELAY_MS, (value) => {
       const run = ++this.fanSpeedRun;
+      this.requestedSpeed = value;
       this.fanSpeedChange = this.fanSpeedChange.then(() =>
         this.executeFanSpeedChange(value, run),
       );
@@ -258,8 +260,16 @@ export class BlueAirAccessory {
       .getCharacteristic(this.platform.Characteristic.CurrentAirPurifierState)
       .onGet(this.getCurrentAirPurifierState.bind(this));
 
+    const { TargetAirPurifierState } = this.platform.Characteristic;
+    if (this.modes.hasNoAuto) {
+      // The cache can hold auto from an older version
+      this.service
+        .getCharacteristic(TargetAirPurifierState)
+        .updateValue(TargetAirPurifierState.MANUAL)
+        .setProps({ validValues: [TargetAirPurifierState.MANUAL] });
+    }
     this.service
-      .getCharacteristic(this.platform.Characteristic.TargetAirPurifierState)
+      .getCharacteristic(TargetAirPurifierState)
       .onGet(this.getTargetAirPurifierState.bind(this))
       .onSet(this.setTargetAirPurifierState.bind(this));
 
@@ -644,7 +654,7 @@ export class BlueAirAccessory {
       .setProps({
         minValue: 0,
         maxValue: 100,
-        minStep: this.modes.hasMoodLightPercent ? 1 : NL_HOMEKIT_STEP,
+        minStep: this.modes.light.hasPercent ? 1 : NL_HOMEKIT_STEP,
       })
       .onGet(this.getNightLightBrightness.bind(this))
       .onSet(this.setNightLightBrightness.bind(this));
@@ -674,6 +684,12 @@ export class BlueAirAccessory {
       ?.getCharacteristic(C.Active)
       .onGet(this.getDermaSenseActive.bind(this))
       .onSet(this.setDermaSenseActive.bind(this));
+
+    this.wickDryTile = this.setupTile("WickDry", S.Fanv2);
+    this.wickDryTile
+      ?.getCharacteristic(C.Active)
+      .onGet(this.getWickDryActive.bind(this))
+      .onSet(this.setWickDryActive.bind(this));
 
     this.waterTankTile = this.setupTile("WaterTank", S.ContactSensor);
     this.waterTankTile
@@ -849,6 +865,8 @@ export class BlueAirAccessory {
           );
           break;
         case "nlbrightness":
+        case "nlstepless":
+          this.keepLightLevel();
           this.updateOptionalCharacteristic(
             "NightLight",
             C.On,
@@ -891,6 +909,12 @@ export class BlueAirAccessory {
         case "mainmode":
         case "humsubmode":
           this.handleModeChange();
+          break;
+        case "wickdrys":
+          this.wickDryTile?.updateCharacteristic(
+            C.Active,
+            this.getWickDryActive(),
+          );
           break;
         case "wshortage":
         case "wlevel":
@@ -1112,9 +1136,16 @@ export class BlueAirAccessory {
 
   /** A level that is still waiting counts as set. */
   private getNightLightLevel(): number {
-    return (
-      this.nlBrightnessDebouncer.pending ?? this.device.state.nlbrightness ?? 0
-    );
+    const level = this.device.state[this.modes.light.attribute];
+    return this.nlBrightnessDebouncer.pending ?? Number(level ?? 0);
+  }
+
+  /** The level to turn the light on at, also after a restart. */
+  private keepLightLevel(): void {
+    const level = Number(this.device.state[this.modes.light.attribute]);
+    if (level > 0) {
+      this.accessory.context.lightLevel = level;
+    }
   }
 
   getNightLightOn(): CharacteristicValue {
@@ -1128,24 +1159,26 @@ export class BlueAirAccessory {
     if (!value) {
       // A brightness change that is still waiting would turn the light on again
       this.nlBrightnessDebouncer.cancel();
-      await this.write("nlbrightness", NL_LEVELS.OFF);
+      await this.write(this.modes.light.attribute, NL_LEVELS.OFF);
     } else if (!this.getNightLightOn()) {
       // HomeKit also sends "on" with each brightness change. That level takes
       // the place of this one, so the light does not flash.
       this.nlBrightnessDebouncer.call(
-        this.modes.hasMoodLightPercent ? 100 : NL_LEVELS.NORMAL,
+        this.modes.light.hasPercent
+          ? Number(this.accessory.context.lightLevel ?? 100)
+          : NL_LEVELS.NORMAL,
       );
     }
   }
 
   getNightLightBrightness(): CharacteristicValue {
     const level = this.getNightLightLevel();
-    return this.modes.hasMoodLightPercent ? level : nlDeviceToHomeKit(level);
+    return this.modes.light.hasPercent ? level : nlDeviceToHomeKit(level);
   }
 
   async setNightLightBrightness(value: CharacteristicValue) {
     const hkValue = value as number;
-    const deviceValue = this.modes.hasMoodLightPercent
+    const deviceValue = this.modes.light.hasPercent
       ? hkValue
       : nlHomeKitToDevice(hkValue);
     this.nlBrightnessDebouncer.call(deviceValue);
@@ -1153,17 +1186,16 @@ export class BlueAirAccessory {
 
   /** Debounced execution for night light brightness */
   private async executeNlBrightnessChange(deviceValue: number): Promise<void> {
-    const level = this.modes.hasMoodLightPercent
+    const level = this.modes.light.hasPercent
       ? `${deviceValue}%`
       : `${nlDeviceToName(deviceValue)} (${deviceValue})`;
     this.platform.log.info(
       `[${this.device.name}] HomeKit → setNightLightBrightness: ${level}`,
     );
-    await this.device.setState("nlbrightness", deviceValue);
+    const { attribute } = this.modes.light;
+    await this.device.setState(attribute, deviceValue);
     // Show the level the light has now, which can differ from the slider
-    this.updateCharacteristics({
-      nlbrightness: this.device.state.nlbrightness,
-    });
+    this.updateCharacteristics({ [attribute]: this.device.state[attribute] });
   }
 
   // Auto, night mode and DermaSense tiles
@@ -1221,6 +1253,19 @@ export class BlueAirAccessory {
     await this.setPreset("DermaSense", value, () =>
       this.modes.dermaSense!.set(this.device.state),
     );
+  }
+
+  /** The device also dries its wick by itself, for example after it is off. */
+  getWickDryActive(): CharacteristicValue {
+    return this.toActive(this.device.state.wickdrys === true);
+  }
+
+  async setWickDryActive(value: CharacteristicValue) {
+    const turnOn = value === this.platform.Characteristic.Active.ACTIVE;
+    this.platform.log.info(
+      `[${this.device.name}] HomeKit → setWickDry: ${turnOn ? "ON" : "OFF"}`,
+    );
+    await this.write("wickdrys", turnOn);
   }
 
   /** The mode of the device, or the one that it is being switched to. */
@@ -1432,8 +1477,9 @@ export class BlueAirAccessory {
 
   getRotationSpeed(): CharacteristicValue {
     const { state } = this.device;
-    if (this.requestedSpeed !== undefined) {
-      return this.requestedSpeed;
+    const requested = this.fanSpeedDebouncer.pending ?? this.requestedSpeed;
+    if (requested !== undefined) {
+      return requested;
     }
     if (state.standby !== false) {
       return 0;
@@ -1466,7 +1512,6 @@ export class BlueAirAccessory {
     if (run !== this.fanSpeedRun) {
       return;
     }
-    this.requestedSpeed = hkSpeed;
     const step = Math.round(hkSpeed / this.fanStep);
     const isNightMode = step === 1 && this.hasNightStep;
     const speed = this.getFanSpeeds()[step - 1];
@@ -1509,7 +1554,9 @@ export class BlueAirAccessory {
         `[${this.device.name}] Failed to set fan speed: ${error}`,
       );
       // Show the state the device still has
-      this.requestedSpeed = undefined;
+      if (run === this.fanSpeedRun) {
+        this.requestedSpeed = undefined;
+      }
       const C = this.platform.Characteristic;
       this.service.updateCharacteristic(C.Active, this.getActive());
       this.fanService?.updateCharacteristic(C.Active, this.getActive());

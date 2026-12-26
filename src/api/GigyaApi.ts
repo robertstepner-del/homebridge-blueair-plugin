@@ -1,10 +1,17 @@
 import { Logger } from "homebridge";
 import { BLUEAIR_API_TIMEOUT, getGigyaConfig } from "./Consts";
+import {
+  RateLimitError,
+  getRetryAt,
+  isRateLimitBody,
+  isRateLimitStatus,
+} from "./RateLimit";
 import { Region } from "../utils";
 
 // Blueair now requires a name on accounts, which older accounts can lack
 const PENDING_REGISTRATION = 206001;
 const INVALID_LOGIN = 403042;
+const RATE_LIMIT_REACHED = 403048;
 
 /**
  * The login service answered and refused the login, for example because of a
@@ -106,6 +113,12 @@ export default class GigyaApi {
       },
       signal: AbortSignal.timeout(BLUEAIR_API_TIMEOUT),
     });
+    if (isRateLimitStatus(response.status)) {
+      throw new RateLimitError(
+        `Login service rate limit exceeded (status ${response.status})`,
+        getRetryAt(response),
+      );
+    }
     if (response.status !== 200) {
       throw new Error(
         `Login service error with status ${response.status}: ${response.statusText}`,
@@ -117,8 +130,19 @@ export default class GigyaApi {
     const json = (await response.json()) as {
       errorCode?: number;
       errorMessage?: string;
+      statusCode?: number;
     };
     const code = json.errorCode ?? 0;
+    if (
+      code === RATE_LIMIT_REACHED ||
+      isRateLimitStatus(json.statusCode ?? 0) ||
+      isRateLimitBody(json.errorMessage ?? "")
+    ) {
+      throw new RateLimitError(
+        `Login service rate limit exceeded: ${json.errorMessage} (code ${code})`,
+        getRetryAt(response),
+      );
+    }
     if (code >= 500000) {
       throw new Error(`Login service error: ${json.errorMessage} (${code})`);
     }

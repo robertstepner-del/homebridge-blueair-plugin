@@ -3,6 +3,7 @@
  *
  * - Most devices have the flags "automode" and "nightmode".
  * - Blue Signature, Pet Air Pro and Mini Restful hold the preset in "apsubmode".
+ *   Mini Restful has no auto preset.
  * - ComfortPure has a preset and a fan speed for each "mainmode": fan, heat and
  *   cool. It has no night preset.
  * - 2-in-1: "mode" holds the preset and "hummode" switches the humidifier.
@@ -34,8 +35,10 @@ export type ModeControls = {
     isOn(state: BlueAirDeviceState): boolean;
     set(state: BlueAirDeviceState): StateWrite[];
   };
-  /** The mood light has a level from 0 to 100, and not three steps. */
-  hasMoodLightPercent?: boolean;
+  /** The night light or mood light: its state, and how that holds the level. */
+  light: { attribute: string; hasPercent: boolean };
+  /** Set for devices without a sensor that an auto mode could follow. */
+  hasNoAuto?: boolean;
   /** Set only for devices that purify and humidify at the same time. */
   humidifier?: {
     isOn(state: BlueAirDeviceState): boolean;
@@ -45,6 +48,9 @@ export type ModeControls = {
 
 const PRESET = { MANUAL: 1, AUTO: 2, NIGHT: 3, DERMASENSE: 5 } as const;
 const GEARS = [11, 37, 64, 91] as const;
+
+const STEP_LIGHT = { attribute: "nlbrightness", hasPercent: false };
+const PERCENT_LIGHT = { attribute: "nlbrightness", hasPercent: true };
 
 const PRO_PURIFY_ONLY = 0;
 const PRO_HUMIDIFY = 5;
@@ -65,6 +71,7 @@ const presetIn = (
     setNight: set(PRESET.NIGHT),
     setManual: set(PRESET.MANUAL),
     fanSpeedAttribute: () => "fanspeed",
+    light: STEP_LIGHT,
   };
 };
 
@@ -80,6 +87,7 @@ const flags: ModeControls = {
   ],
   setManual: (state) => switchOff(state, "nightmode", "automode"),
   fanSpeedAttribute: () => "fanspeed",
+  light: STEP_LIGHT,
 };
 
 const switchOff = (
@@ -91,6 +99,13 @@ const switchOff = (
     .map((attribute) => ({ attribute, value: false }));
 
 const signature = presetIn(() => "apsubmode");
+
+const miniRestful: ModeControls = {
+  ...signature,
+  isAuto: () => false,
+  hasNoAuto: true,
+  light: { attribute: "nlstepless", hasPercent: true },
+};
 
 const comfortPure: ModeControls = {
   ...presetIn(
@@ -110,7 +125,7 @@ const combo: ModeControls = {
     isOn: (state) => state.mode === PRESET.DERMASENSE,
     set: () => [{ attribute: "mode", value: PRESET.DERMASENSE }],
   },
-  hasMoodLightPercent: true,
+  light: PERCENT_LIGHT,
   gears: GEARS,
   humidifier: {
     isOn: (state) => state.hummode === true,
@@ -145,6 +160,7 @@ const comboPro: ModeControls = {
   setManual: (state) =>
     isProHumidifying(state) ? proPreset.setManual(state) : [],
   fanSpeedAttribute: () => "fanspeed",
+  light: STEP_LIGHT,
   gears: GEARS,
   humidifier: {
     isOn: isProHumidifying,
@@ -169,7 +185,7 @@ export function getModeControls(state: BlueAirDeviceState): ModeControls {
     !("automode" in state) &&
     !("nightmode" in state)
   ) {
-    return signature;
+    return "nlstepless" in state ? miniRestful : signature;
   }
   return flags;
 }

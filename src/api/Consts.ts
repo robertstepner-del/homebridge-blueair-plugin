@@ -64,6 +64,7 @@ export const LOGIN_EXPIRATION = 3600 * 1000 * 24; // n hours in milliseconds
 export const RELOGIN_MIN_TOKEN_AGE = 30 * 60 * 1000; // a token newer than this is not replaced when the cloud rejects it
 export const LOGIN_REJECTED_DELAY = 30 * 60 * 1000; // wait after the first rejected login, doubles each time
 export const LOGIN_REJECTED_MAX_DELAY = 6 * 3600 * 1000;
+export const RATE_LIMIT_MAX_DELAY = 3600 * 1000; // longest wait that the cloud can ask for
 export const BLUEAIR_API_TIMEOUT = 20 * 1000; // n seconds in milliseconds
 export const MAX_RETRIES = 3;
 export const TELEMETRY_INTERVAL = 5 * 60 * 1000; // the cloud adds readings every five minutes
