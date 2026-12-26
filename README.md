@@ -47,7 +47,8 @@ sudo npm install -g homebridge-blueair-plugin
 - Child lock (lock physical controls)
 - LED brightness control (as lightbulb service)
 - Germ Shield mode (when supported)
-- Night mode for quiet operation
+- Night mode for quiet operation, at 25% of the fan slider (ComfortPure has none, 25% is its lowest speed)
+- Mini Restful: the night light as a dimmer, and its three fan speeds at 50, 75 and 100%. It has no auto mode
 
 ### Humidifier Controls
 - Power on/off

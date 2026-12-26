@@ -47,7 +47,7 @@ export function detectCapabilities(
 ): DeviceCapabilities {
   return {
     hasBrightness: "brightness" in state,
-    hasNightLight: "nlbrightness" in state,
+    hasNightLight: "nlbrightness" in state || "nlstepless" in state,
     hasNightMode: "nightmode" in state,
     hasAutoMode: "automode" in state,
     hasWaterLevel: "wlevel" in state,

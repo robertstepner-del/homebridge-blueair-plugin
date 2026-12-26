@@ -101,6 +101,7 @@ export class BlueAirAccessory {
 
     // Initialize last brightness from device state
     this.lastBrightness = this.device.state.brightness || 0;
+    this.keepLightLevel();
 
     // The cache keeps the last reading over a restart
     const { CurrentRelativeHumidity } = this.platform.Characteristic;
@@ -258,8 +259,16 @@ export class BlueAirAccessory {
       .getCharacteristic(this.platform.Characteristic.CurrentAirPurifierState)
       .onGet(this.getCurrentAirPurifierState.bind(this));
 
+    const { TargetAirPurifierState } = this.platform.Characteristic;
+    if (this.modes.hasNoAuto) {
+      // The cache can hold auto from an older version
+      this.service
+        .getCharacteristic(TargetAirPurifierState)
+        .updateValue(TargetAirPurifierState.MANUAL)
+        .setProps({ validValues: [TargetAirPurifierState.MANUAL] });
+    }
     this.service
-      .getCharacteristic(this.platform.Characteristic.TargetAirPurifierState)
+      .getCharacteristic(TargetAirPurifierState)
       .onGet(this.getTargetAirPurifierState.bind(this))
       .onSet(this.setTargetAirPurifierState.bind(this));
 
@@ -644,7 +653,7 @@ export class BlueAirAccessory {
       .setProps({
         minValue: 0,
         maxValue: 100,
-        minStep: this.modes.hasMoodLightPercent ? 1 : NL_HOMEKIT_STEP,
+        minStep: this.modes.light.hasPercent ? 1 : NL_HOMEKIT_STEP,
       })
       .onGet(this.getNightLightBrightness.bind(this))
       .onSet(this.setNightLightBrightness.bind(this));
@@ -849,6 +858,8 @@ export class BlueAirAccessory {
           );
           break;
         case "nlbrightness":
+        case "nlstepless":
+          this.keepLightLevel();
           this.updateOptionalCharacteristic(
             "NightLight",
             C.On,
@@ -1112,9 +1123,16 @@ export class BlueAirAccessory {
 
   /** A level that is still waiting counts as set. */
   private getNightLightLevel(): number {
-    return (
-      this.nlBrightnessDebouncer.pending ?? this.device.state.nlbrightness ?? 0
-    );
+    const level = this.device.state[this.modes.light.attribute];
+    return this.nlBrightnessDebouncer.pending ?? Number(level ?? 0);
+  }
+
+  /** The level to turn the light on at, also after a restart. */
+  private keepLightLevel(): void {
+    const level = Number(this.device.state[this.modes.light.attribute]);
+    if (level > 0) {
+      this.accessory.context.lightLevel = level;
+    }
   }
 
   getNightLightOn(): CharacteristicValue {
@@ -1128,24 +1146,26 @@ export class BlueAirAccessory {
     if (!value) {
       // A brightness change that is still waiting would turn the light on again
       this.nlBrightnessDebouncer.cancel();
-      await this.write("nlbrightness", NL_LEVELS.OFF);
+      await this.write(this.modes.light.attribute, NL_LEVELS.OFF);
     } else if (!this.getNightLightOn()) {
       // HomeKit also sends "on" with each brightness change. That level takes
       // the place of this one, so the light does not flash.
       this.nlBrightnessDebouncer.call(
-        this.modes.hasMoodLightPercent ? 100 : NL_LEVELS.NORMAL,
+        this.modes.light.hasPercent
+          ? Number(this.accessory.context.lightLevel ?? 100)
+          : NL_LEVELS.NORMAL,
       );
     }
   }
 
   getNightLightBrightness(): CharacteristicValue {
     const level = this.getNightLightLevel();
-    return this.modes.hasMoodLightPercent ? level : nlDeviceToHomeKit(level);
+    return this.modes.light.hasPercent ? level : nlDeviceToHomeKit(level);
   }
 
   async setNightLightBrightness(value: CharacteristicValue) {
     const hkValue = value as number;
-    const deviceValue = this.modes.hasMoodLightPercent
+    const deviceValue = this.modes.light.hasPercent
       ? hkValue
       : nlHomeKitToDevice(hkValue);
     this.nlBrightnessDebouncer.call(deviceValue);
@@ -1153,17 +1173,16 @@ export class BlueAirAccessory {
 
   /** Debounced execution for night light brightness */
   private async executeNlBrightnessChange(deviceValue: number): Promise<void> {
-    const level = this.modes.hasMoodLightPercent
+    const level = this.modes.light.hasPercent
       ? `${deviceValue}%`
       : `${nlDeviceToName(deviceValue)} (${deviceValue})`;
     this.platform.log.info(
       `[${this.device.name}] HomeKit → setNightLightBrightness: ${level}`,
     );
-    await this.device.setState("nlbrightness", deviceValue);
+    const { attribute } = this.modes.light;
+    await this.device.setState(attribute, deviceValue);
     // Show the level the light has now, which can differ from the slider
-    this.updateCharacteristics({
-      nlbrightness: this.device.state.nlbrightness,
-    });
+    this.updateCharacteristics({ [attribute]: this.device.state[attribute] });
   }
 
   // Auto, night mode and DermaSense tiles

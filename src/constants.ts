@@ -47,6 +47,10 @@ const TOP_SPEED_91 = /^(nb_|high|l_blue40|pet20)/;
 
 /** Device fan speeds at 25, 50, 75 and 100%, where 25% is night mode. */
 export function getNightFanSpeeds(hardware = ""): readonly number[] {
+  // Mini Restful
+  if (hardware.startsWith("mrest")) {
+    return [0, 11, 51, 91];
+  }
   return [0, 11, 37, TOP_SPEED_91.test(hardware) ? 91 : 64];
 }
 

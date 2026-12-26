@@ -57,6 +57,7 @@ export type BlueAirDeviceState = {
   autorh?: number; // Auto target relative humidity
   wickusage?: number; // Wick filter usage
   nlbrightness?: number; // Night light brightness
+  nlstepless?: number; // Night light brightness of Mini Restful (0-100)
   [key: string]: string | number | boolean | undefined;
 };
 
