@@ -24,6 +24,7 @@ import BlueAirAwsApi, {
   BlueAirDeviceStatus,
 } from "./api/BlueAirAwsApi";
 import { LoginRejectedError } from "./api/GigyaApi";
+import { RateLimitError } from "./api/RateLimit";
 import { BlueAirDevice, BlueAirAccessory } from "./accessory";
 import { getModeControls } from "./modes";
 import { getTileDevice, prepareTiles } from "./tiles";
@@ -277,13 +278,12 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
     }
 
     this.failures++;
-    if (
-      error.message.includes("rate limit") ||
-      error.message.includes("too many calls")
-    ) {
+    if (error instanceof RateLimitError) {
       return Math.max(
         Math.min(interval * 2 ** this.failures, MAX_RETRY_DELAY),
         interval,
+        // A timer can fire a moment early, so stay clear of the limit
+        error.retryAt - Date.now() + 1000,
       );
     }
     return Math.min(

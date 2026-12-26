@@ -385,11 +385,7 @@ test("a throttled login keeps the rate limit wording and hides the body", async 
   const reply = { status: 429, body: { message: "Too many calls" } };
   t.mock.method(globalThis, "fetch", async (url) => {
     calls.push(url);
-    return {
-      status: reply.status,
-      statusText: "x",
-      text: async () => JSON.stringify(reply.body),
-    };
+    return Response.json(reply.body, { status: reply.status });
   });
   const secret = { message: "too many calls", token: "private" };
   await assert.rejects(api.getAwsAccessToken("jwt"), (error) => {

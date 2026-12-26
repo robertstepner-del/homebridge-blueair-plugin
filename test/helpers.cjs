@@ -76,6 +76,7 @@ function fakeCloud(t, { login = {}, states = {}, username = "user-id" } = {}) {
     if (cloud.refuse) {
       return new Response(cloud.refuse.body ?? "{}", {
         status: cloud.refuse.status,
+        headers: cloud.refuse.headers,
       });
     }
     if (url.pathname.endsWith("/r/initial")) {

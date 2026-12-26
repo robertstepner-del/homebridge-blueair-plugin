@@ -107,6 +107,8 @@ The plugin supports the following sensors when available on your device:
 
 When BlueAir rejects a login, the plugin waits 30 minutes before the next attempt, and longer after each further rejection, up to 6 hours. Repeated failed logins lock the account. Correct the username, password or region in the plugin settings, then restart Homebridge to try again right away.
 
+When BlueAir gets too many calls, it can say how long to wait. The plugin sends nothing until then, so changes in the Home app fail for that time.
+
 ## Automatic Device Detection
 
 The plugin automatically detects device capabilities based on:
