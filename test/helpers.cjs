@@ -1,12 +1,8 @@
+const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
-const { mkdtempSync } = require("node:fs");
-const { tmpdir } = require("node:os");
-const { join } = require("node:path");
 const hap = require("hap-nodejs");
 const { BlueAirPlatform } = require("../dist/platform");
-const { defaultDeviceConfig } = require("../dist/utils");
-
-const storage = mkdtempSync(join(tmpdir(), "blueair-"));
+const { PLATFORM_NAME, defaultDeviceConfig } = require("../dist/utils");
 
 const flush = async () => {
   for (let i = 0; i < 50; i++) {
@@ -118,6 +114,10 @@ function fakeCloud(t, { login = {}, states = {}, username = "user-id" } = {}) {
 const get = (service, type) =>
   service.getCharacteristic(type).handleGetRequest();
 
+class FakePlatformAccessory extends hap.Accessory {
+  context = {};
+}
+
 /** The parts of Homebridge that the platform uses. */
 const fakeApi = () => {
   const accessories = [];
@@ -126,10 +126,12 @@ const fakeApi = () => {
     accessories,
     unregistered,
     hap,
-    user: { storagePath: () => storage },
-    platformAccessory: hap.Accessory,
-    registerPlatformAccessories: (_plugin, _platform, added) =>
-      accessories.push(...added),
+    platformAccessory: FakePlatformAccessory,
+    registerPlatformAccessories: (_plugin, platform, added) => {
+      // Homebridge drops accessories that belong to another platform
+      assert.equal(platform, PLATFORM_NAME);
+      accessories.push(...added);
+    },
     unregisterPlatformAccessories: (_plugin, _platform, removed) =>
       unregistered.push(...removed),
   });
@@ -206,7 +208,6 @@ module.exports = {
   record,
   fakeCloud,
   fakeApi,
-  storage,
   startPlatform,
   setup,
   useFakeClock,

@@ -1,7 +1,7 @@
 {
   "displayName": "Homebridge BlueAir Plugin",
   "name": "homebridge-blueair-plugin",
-  "version": "1.2.22",
+  "version": "2.0.0",
   "description": "Homebridge plugin for BlueAir devices",
   "license": "Apache-2.0",
   "repository": {
@@ -17,9 +17,15 @@
     "homebridge": "^1.8.0 || ^2.0.0-beta.0"
   },
   "main": "dist/index.js",
+  "files": [
+    "dist",
+    "homebridge-ui",
+    "branding",
+    "config.schema.json",
+    "CHANGELOG.md"
+  ],
   "scripts": {
     "lint": "eslint . --cache --ext .ts --config config/eslintrc.json",
-    "watch": "npm run build && npm link && nodemon --config config/nodemon.json",
     "build": "rimraf ./dist && tsc --project config/tsconfig.json",
     "prepublishOnly": "npm run lint && npm run build",
     "format": "prettier --log-level warn --write \"**/*.ts\" --config config/prettierrc.json && npm run lint -- --fix",
@@ -27,6 +33,7 @@
   },
   "keywords": [
     "homebridge-plugin",
+    "supports-hap",
     "blueair",
     "purifier",
     "air purifier"
@@ -41,7 +48,6 @@
     "eslint-plugin-prettier": "^5.1.3",
     "homebridge": "^1.11.1",
     "homebridge-config-ui-x": "^5.15.2",
-    "nodemon": "^3.1.0",
     "prettier": "^3.2.5",
     "rimraf": "^5.0.5",
     "ts-node": "^10.9.2",

@@ -35,6 +35,13 @@ function loadDist() {
       serialNumber: '',
       filterChangeLevel: 10,
       showFanTile: true,
+      showAutoTile: true,
+      showNightModeTile: true,
+      showDermaSenseTile: true,
+      showNightLightTile: true,
+      showMoodLightTile: true,
+      showDisplayTile: false,
+      showWaterTankTile: false,
       defaultTargetHumidity: 60,
       led: true,
       nightLight: true,
@@ -43,7 +50,6 @@ function loadDist() {
       temperatureSensor: true,
       humiditySensor: true,
       germShield: true,
-      nightMode: false,
     };
     return false;
   }
@@ -121,7 +127,7 @@ class UiServer extends HomebridgePluginUiServer {
     // Try to get config from homebridge config.json
     try {
       const allPlatforms = require(this.homebridgeConfigPath).platforms || [];
-      const config = allPlatforms.find((obj) => ['blueair-plugin', 'BlueairHomebridgePlugin'].includes(obj.platform));
+      const config = allPlatforms.find((obj) => obj.platform === 'BlueairHomebridgePlugin');
       if (config?.uiDebug) {
         this.logger.setDebugEnabled(true);
       }

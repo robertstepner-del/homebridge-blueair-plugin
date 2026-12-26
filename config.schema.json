@@ -3,10 +3,10 @@
   "pluginType": "platform",
   "customUi": true,
   "singular": true,
-  "dynamicSchemaVersion": 1,
   "headerDisplay": "Use the **Discover Devices** button above to sign in to your BlueAir account and automatically configure your devices. Do not manually fill in these fields.",
   "schema": {
     "type": "object",
+    "required": ["region"],
     "properties": {
       "name": {
         "title": "Name",
@@ -28,8 +28,7 @@
         "description": "Region for BlueAir account. This should be filled in automatically in the discovery process.",
         "type": "string",
         "enum": ["Default (all other regions)", "Australia", "China", "USA"],
-        "default": "Default (all other regions)",
-        "required": true
+        "default": "Default (all other regions)"
       },
       "cloudRegion": {
         "title": "Device Region",
@@ -64,16 +63,15 @@
         "type": "array",
         "items": {
           "type": "object",
+          "required": ["id", "name"],
           "properties": {
             "id": {
               "title": "ID",
-              "type": "string",
-              "required": true
+              "type": "string"
             },
             "name": {
               "title": "Name",
-              "type": "string",
-              "required": true
+              "type": "string"
             },
             "model": {
               "title": "Model",
@@ -95,6 +93,48 @@
               "type": "boolean",
               "default": true
             },
+            "showAutoTile": {
+              "title": "Show Auto Tile",
+              "description": "Adds Auto as its own on/off tile in the Home app. It is a fan to HomeKit, so that Home lists it beside the humidifier (Humidifiers).",
+              "type": "boolean",
+              "default": true
+            },
+            "showNightModeTile": {
+              "title": "Show Night Mode Tile",
+              "description": "Adds Night Mode as its own on/off tile in the Home app. It is a fan to HomeKit, so that Home lists it beside the humidifier (Humidifiers and 2-in-1s).",
+              "type": "boolean",
+              "default": true
+            },
+            "showDermaSenseTile": {
+              "title": "Show DermaSense Tile",
+              "description": "Adds DermaSense as its own on/off tile in the Home app. It is a fan to HomeKit, like Night Mode (2-in-1s).",
+              "type": "boolean",
+              "default": true
+            },
+            "showNightLightTile": {
+              "title": "Show Night Light Tile",
+              "description": "Adds the night light as its own tile in the Home app (Humidifiers).",
+              "type": "boolean",
+              "default": true
+            },
+            "showMoodLightTile": {
+              "title": "Show Mood Light Tile",
+              "description": "Adds the mood light as its own tile in the Home app (2-in-1s).",
+              "type": "boolean",
+              "default": true
+            },
+            "showDisplayTile": {
+              "title": "Show Display Tile",
+              "description": "Adds the display brightness as its own light tile. Home counts it as a light, so 'lights off' turns it off too (Humidifiers).",
+              "type": "boolean",
+              "default": false
+            },
+            "showWaterTankTile": {
+              "title": "Show Water Tank Tile",
+              "description": "Adds a sensor for the water tank. HomeKit has no sensor for water, so it is a contact sensor: open is empty, closed is filled (Humidifiers and 2-in-1s).",
+              "type": "boolean",
+              "default": false
+            },
             "defaultTargetHumidity": {
               "title": "Default Target Humidity (%)",
               "description": "Used when the device does not expose a writable target humidity attribute. Range 30–80%.",
@@ -115,12 +155,12 @@
             },
             "led": {
               "title": "LED",
-              "description": "Toggles if the LED switch service is created with the accessory.",
+              "description": "Toggles if the LED switch service is created with the accessory. (Air Purifiers and 2-in-1s)",
               "type": "boolean"
             },
             "nightLight": {
               "title": "Night Light",
-              "description": "Toggles if the night light service is created with the accessory.",
+              "description": "Toggles if the night light service is created with the accessory. (Air Purifiers only)",
               "type": "boolean"
             },
             "airQualitySensor": {
@@ -146,11 +186,6 @@
             "germShield": {
               "title": "Germ Shield",
               "description": "Toggles if the germ shield switch service is created with the accessory. (Air Purifiers only)",
-              "type": "boolean"
-            },
-            "nightMode": {
-              "title": "Night Mode",
-              "description": "Toggles if the night mode switch service is created with the accessory. (Combined purifier and humidifier devices only)",
               "type": "boolean"
             }
           }
@@ -180,6 +215,13 @@
             "devices[].serialNumber",
             "devices[].room",
             "devices[].showFanTile",
+            "devices[].showAutoTile",
+            "devices[].showNightModeTile",
+            "devices[].showDermaSenseTile",
+            "devices[].showNightLightTile",
+            "devices[].showMoodLightTile",
+            "devices[].showDisplayTile",
+            "devices[].showWaterTankTile",
             "devices[].defaultTargetHumidity",
             "devices[].targetHumidityAttribute",
             "devices[].filterChangeLevel",
@@ -188,8 +230,7 @@
             "devices[].airQualitySensor",
             "devices[].temperatureSensor",
             "devices[].humiditySensor",
-            "devices[].germShield",
-            "devices[].nightMode"
+            "devices[].germShield"
           ]
         }
       ]

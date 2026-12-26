@@ -29,6 +29,13 @@ export type ModeControls = {
   fanSpeedAttribute(state: BlueAirDeviceState): string;
   /** The four fan gears, for devices without night mode on the fan slider. */
   gears?: readonly number[];
+  /** The air for the skin, a preset that only 2-in-1s have. */
+  dermaSense?: {
+    isOn(state: BlueAirDeviceState): boolean;
+    set(state: BlueAirDeviceState): StateWrite[];
+  };
+  /** The mood light has a level from 0 to 100, and not three steps. */
+  hasMoodLightPercent?: boolean;
   /** Set only for devices that purify and humidify at the same time. */
   humidifier?: {
     isOn(state: BlueAirDeviceState): boolean;
@@ -36,7 +43,7 @@ export type ModeControls = {
   };
 };
 
-const PRESET = { MANUAL: 1, AUTO: 2, NIGHT: 3 } as const;
+const PRESET = { MANUAL: 1, AUTO: 2, NIGHT: 3, DERMASENSE: 5 } as const;
 const GEARS = [11, 37, 64, 91] as const;
 
 const PRO_PURIFY_ONLY = 0;
@@ -99,6 +106,11 @@ const comfortPure: ModeControls = {
 
 const combo: ModeControls = {
   ...presetIn(() => "mode"),
+  dermaSense: {
+    isOn: (state) => state.mode === PRESET.DERMASENSE,
+    set: () => [{ attribute: "mode", value: PRESET.DERMASENSE }],
+  },
+  hasMoodLightPercent: true,
   gears: GEARS,
   humidifier: {
     isOn: (state) => state.hummode === true,
@@ -124,6 +136,11 @@ const comboPro: ModeControls = {
   isNight: (state) => isProHumidifying(state) && proPreset.isNight(state),
   setAuto: (state) => setProPreset(state, PRESET.AUTO),
   setNight: (state) => setProPreset(state, PRESET.NIGHT),
+  dermaSense: {
+    isOn: (state) =>
+      isProHumidifying(state) && state.humsubmode === PRESET.DERMASENSE,
+    set: (state) => setProPreset(state, PRESET.DERMASENSE),
+  },
   // Purify-only already runs at a manual fan speed
   setManual: (state) =>
     isProHumidifying(state) ? proPreset.setManual(state) : [],

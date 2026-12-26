@@ -19,8 +19,6 @@ import {
   detectCapabilities,
 } from "./utils";
 import { defaultsDeep } from "lodash";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import BlueAirAwsApi, {
   BlueAirDeviceState,
   BlueAirDeviceStatus,
@@ -28,6 +26,7 @@ import BlueAirAwsApi, {
 import { LoginRejectedError } from "./api/GigyaApi";
 import { BlueAirDevice, BlueAirAccessory } from "./accessory";
 import { getModeControls } from "./modes";
+import { getTileDevice, prepareTiles } from "./tiles";
 
 const FIRST_RETRY_DELAY = 10 * 1000;
 const MAX_RETRY_DELAY = 10 * 60 * 1000;
@@ -35,7 +34,7 @@ const MAX_RETRY_DELAY = 10 * 60 * 1000;
 const WRITE_SETTLE_DELAY = 10 * 1000;
 
 // The config entries of this plugin. A config.json can hold several, for
-// example one under each of the plugin's two platform names.
+// example one for each of two accounts.
 const entries = new WeakMap<API, BlueAirPlatform[]>();
 
 export class BlueAirPlatform implements DynamicPlatformPlugin {
@@ -47,8 +46,6 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
 
   private readonly platformConfig: Config;
   private readonly blueAirApi!: BlueAirAwsApi;
-  /** The name of this config entry, without the optional plugin name. */
-  private readonly platformName: string;
   /** Has an account and a known region. */
   private readonly isUsable: boolean;
 
@@ -74,7 +71,6 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
 
-    this.platformName = config.platform?.split(".").pop() ?? PLATFORM_NAME;
     this.platformConfig = defaultsDeep(config, defaultConfig);
     this.platformConfig.devices = this.getValidDevices();
     this.platformConfig.pollingInterval = this.getValidPollingInterval();
@@ -122,9 +118,6 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
 
     this.api.on("didFinishLaunching", () => {
       this.claimDevices();
-      if (this.platformConfig.devices.length > 0) {
-        this.pointSettingsScreenHere();
-      }
 
       // Skip API initialization if credentials are missing (first-time setup)
       if (!hasCredentials) {
@@ -218,8 +211,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
           this;
         if (owner !== this) {
           this.log.warn(
-            `[${name}] Already set up by the "${owner.platformName}" entry in config.json. ` +
-              `It can be removed from the "${this.platformName}" entry.`,
+            `[${name}] Already set up by another entry of this plugin in config.json. Using that one.`,
           );
         }
         return owner === this;
@@ -227,34 +219,18 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
     );
   }
 
-  /**
-   * The settings screen edits the config entry with the platform name in the
-   * schema. For an entry with the former name, give it a schema with that name.
-   */
-  private pointSettingsScreenHere() {
-    const custom = join(
-      this.api.user.storagePath(),
-      `.${PLUGIN_NAME}-v1.schema.json`,
-    );
-    try {
-      if (this.platformName !== PLATFORM_NAME) {
-        const schema = JSON.parse(
-          readFileSync(join(__dirname, "../config.schema.json"), "utf8"),
-        );
-        schema.pluginAlias = this.platformName;
-        writeFileSync(custom, JSON.stringify(schema));
-      } else {
-        rmSync(custom, { force: true });
-      }
-    } catch (error) {
-      this.log.warn(`Could not update the settings screen: ${error}`);
-    }
+  private removeUnconfiguredAccessories() {
+    this.removeAccessories((accessory) => {
+      const tileDevice = getTileDevice(accessory);
+      const uuid = tileDevice
+        ? this.api.hap.uuid.generate(tileDevice)
+        : accessory.UUID;
+      return !this.entries.some((entry) => entry.hasDevice(uuid));
+    });
   }
 
-  private removeUnconfiguredAccessories() {
-    const removed = this.accessories.filter(
-      ({ UUID }) => !this.entries.some((entry) => entry.hasDevice(UUID)),
-    );
+  private removeAccessories(isUnused: (a: PlatformAccessory) => boolean) {
+    const removed = this.accessories.filter(isUnused);
     if (removed.length === 0) {
       return;
     }
@@ -264,11 +240,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       );
       this.accessories.splice(this.accessories.indexOf(accessory), 1);
     }
-    this.api.unregisterPlatformAccessories(
-      PLUGIN_NAME,
-      this.platformName,
-      removed,
-    );
+    this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, removed);
   }
 
   configureAccessory(accessory: PlatformAccessory) {
@@ -448,9 +420,8 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
   ) {
     const uuid = this.api.hap.uuid.generate(device.id);
     // Homebridge can give it to another entry than the one that has the device
-    const existingAccessory = this.entries
-      .flatMap(({ accessories }) => accessories)
-      .find((accessory) => accessory.UUID === uuid);
+    const cached = this.entries.flatMap(({ accessories }) => accessories);
+    const existingAccessory = cached.find(({ UUID }) => UUID === uuid);
 
     // Combo devices are purifiers with an added humidifier.
     const isCombo = getModeControls(device.state).humidifier !== undefined;
@@ -497,6 +468,23 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       }
     });
 
+    const { tiles, created } =
+      isCombo || isHumidifier
+        ? prepareTiles(
+            this.api,
+            cached,
+            blueAirDevice,
+            deviceConfig,
+            isCombo ? "combo" : "humidifier",
+          )
+        : { tiles: {}, created: [] };
+    const kept = Object.values(tiles);
+    for (const entry of this.entries) {
+      entry.removeAccessories(
+        (a) => getTileDevice(a) === device.id && !kept.includes(a),
+      );
+    }
+
     const accessory =
       existingAccessory ?? new this.api.platformAccessory(device.name, uuid);
     new BlueAirAccessory(
@@ -505,14 +493,18 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       blueAirDevice,
       deviceConfig,
       isHumidifier ? "humidifier" : "air-purifier",
+      tiles,
     );
     if (existingAccessory) {
       this.log.info(`[${device.name}] Restored accessory from cache`);
     } else {
       this.log.info("Adding new accessory:", device.name);
-      this.api.registerPlatformAccessories(PLUGIN_NAME, this.platformName, [
+      this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [
         accessory,
       ]);
+    }
+    if (created.length > 0) {
+      this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, created);
     }
     this.devices.push(blueAirDevice);
   }

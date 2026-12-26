@@ -1,5 +1,39 @@
 # Changelog
 
+## v2.0.0
+
+### Breaking change
+- The old platform name `blueair-plugin` no longer works. If config.json has `"platform": "blueair-plugin"`, change it to `"platform": "BlueairHomebridgePlugin"`, then restart Homebridge and its UI before you open the settings screen. Entries that already have the new name need no change
+- Homebridge removes the accessories of the old name and adds them again after the change, so their rooms and automations may have to be set up again. If Homebridge runs with "Keep Orphans", remove them from its cache first
+- The plugin no longer writes a settings file to the Homebridge storage folder
+
+### Humidifiers in the Home app
+- Auto, Night Mode and Night Light are tiles of their own, named after the device ("Auto Humidifier"). Each has a setting to hide it. The Home app lists Auto and Night Mode as fans, beside the humidifier
+- In Auto the device picks the fan speed, and the fan slider follows it. Moving the fan slider turns Auto off
+- The fan slider only sets the speed: 33, 67 and 100%. It no longer turns on night mode, and is empty while Night Mode is on
+- Turning Night Mode off goes back to Auto if Auto was on before
+- The display light is an optional tile, off by default. The LED and Night Light settings no longer apply to humidifiers
+- The humidity slider goes back to 30 or 80% when it is moved beyond them
+
+### 2-in-1 devices in the Home app
+- The humidifier is a tile of its own ("Humidifier Bedroom"), next to the purifier. Auto stays in the menu of the purifier
+- New: DermaSense, as an on/off tile like Night Mode
+- Night Mode and the mood light are tiles of their own ("Mood Light Bedroom"). The mood light was called Night Light before
+- Each of these tiles has a setting to hide it. The old Night Mode setting is gone
+- Turning Night Mode or DermaSense off goes back to Auto if Auto was on before
+
+### Water tank sensor
+- New for humidifiers and 2-in-1s, off by default. HomeKit has no sensor for water, so it is a contact sensor: open is empty, closed is filled
+
+### Updating
+- New tiles can land in the default room. Move them to the room of the device once
+- Automations that use the display or night light of a humidifier, or set its fan to 25% for night mode, have to be made again
+- The same goes for automations that use the humidifier, mood light or night mode of a 2-in-1
+- Nothing changes for air purifiers, apart from the platform name
+
+### Other
+- The package and the settings screen's schema follow the checks for verified Homebridge plugins
+
 ## v1.2.22
 
 ### Humidity

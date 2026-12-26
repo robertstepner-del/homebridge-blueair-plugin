@@ -92,15 +92,21 @@ export type DeviceConfig = {
   targetHumidityAttribute?: string;
   // UI controls
   showFanTile?: boolean; // Show additional Fan tile (Humidifiers)
+  showAutoTile?: boolean; // Auto on/off tile (Humidifiers)
+  showNightModeTile?: boolean; // Night Mode on/off tile (Humidifiers, 2-in-1s)
+  showDermaSenseTile?: boolean; // DermaSense on/off tile (2-in-1s)
+  showNightLightTile?: boolean; // Night Light tile (Humidifiers)
+  showMoodLightTile?: boolean; // Mood Light tile (2-in-1s)
+  showDisplayTile?: boolean; // Display brightness tile (Humidifiers)
+  showWaterTankTile?: boolean; // Water tank sensor (Humidifiers, 2-in-1s)
   defaultTargetHumidity?: number; // Preferred target if device does not expose writable target
   led: boolean;
-  nightLight?: boolean; // Show night light control (Humidifiers)
+  nightLight?: boolean; // Show night light control (Air Purifiers)
   airQualitySensor: boolean;
   co2Sensor: boolean;
   temperatureSensor: boolean;
   humiditySensor: boolean;
   germShield: boolean;
-  nightMode: boolean;
 };
 
 export enum Region {
@@ -129,6 +135,13 @@ export const defaultDeviceConfig: DeviceConfig = {
   serialNumber: "",
   filterChangeLevel: 10,
   showFanTile: true,
+  showAutoTile: true,
+  showNightModeTile: true,
+  showDermaSenseTile: true,
+  showNightLightTile: true,
+  showMoodLightTile: true,
+  showDisplayTile: false,
+  showWaterTankTile: false,
   defaultTargetHumidity: 60,
   led: true,
   nightLight: true,
@@ -137,11 +150,10 @@ export const defaultDeviceConfig: DeviceConfig = {
   temperatureSensor: true,
   humiditySensor: true,
   germShield: true,
-  nightMode: false,
 };
 
 export const PLATFORM_NAME = "BlueairHomebridgePlugin";
-// The platform name before version 1.2.22, except in 1.0.0
+// The platform name of versions 1.2.10 to 1.2.21
 export const FORMER_PLATFORM_NAME = "blueair-plugin";
 export const PLUGIN_NAME = "homebridge-blueair-plugin";
 
