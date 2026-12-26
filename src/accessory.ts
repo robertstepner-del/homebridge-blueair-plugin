@@ -54,6 +54,7 @@ export class BlueAirAccessory {
   private autoTile?: Service;
   private nightModeTile?: Service;
   private dermaSenseTile?: Service;
+  private wickDryTile?: Service;
   private waterTankTile?: Service;
   private readonly filters: { service: Service; state: string }[] = [];
   private readonly optionalServices = new Map<string, Service>();
@@ -684,6 +685,12 @@ export class BlueAirAccessory {
       .onGet(this.getDermaSenseActive.bind(this))
       .onSet(this.setDermaSenseActive.bind(this));
 
+    this.wickDryTile = this.setupTile("WickDry", S.Fanv2);
+    this.wickDryTile
+      ?.getCharacteristic(C.Active)
+      .onGet(this.getWickDryActive.bind(this))
+      .onSet(this.setWickDryActive.bind(this));
+
     this.waterTankTile = this.setupTile("WaterTank", S.ContactSensor);
     this.waterTankTile
       ?.getCharacteristic(C.ContactSensorState)
@@ -902,6 +909,12 @@ export class BlueAirAccessory {
         case "mainmode":
         case "humsubmode":
           this.handleModeChange();
+          break;
+        case "wickdrys":
+          this.wickDryTile?.updateCharacteristic(
+            C.Active,
+            this.getWickDryActive(),
+          );
           break;
         case "wshortage":
         case "wlevel":
@@ -1240,6 +1253,19 @@ export class BlueAirAccessory {
     await this.setPreset("DermaSense", value, () =>
       this.modes.dermaSense!.set(this.device.state),
     );
+  }
+
+  /** The device also dries its wick by itself, for example after it is off. */
+  getWickDryActive(): CharacteristicValue {
+    return this.toActive(this.device.state.wickdrys === true);
+  }
+
+  async setWickDryActive(value: CharacteristicValue) {
+    const turnOn = value === this.platform.Characteristic.Active.ACTIVE;
+    this.platform.log.info(
+      `[${this.device.name}] HomeKit → setWickDry: ${turnOn ? "ON" : "OFF"}`,
+    );
+    await this.write("wickdrys", turnOn);
   }
 
   /** The mode of the device, or the one that it is being switched to. */

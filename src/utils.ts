@@ -95,6 +95,7 @@ export type DeviceConfig = {
   showAutoTile?: boolean; // Auto on/off tile (Humidifiers)
   showNightModeTile?: boolean; // Night Mode on/off tile (Humidifiers, 2-in-1s)
   showDermaSenseTile?: boolean; // DermaSense on/off tile (2-in-1s)
+  showWickDryTile?: boolean; // Wick drying on/off tile (Humidifiers, 2-in-1s)
   showNightLightTile?: boolean; // Night Light tile (Humidifiers)
   showMoodLightTile?: boolean; // Mood Light tile (2-in-1s)
   showDisplayTile?: boolean; // Display brightness tile (Humidifiers)
@@ -138,6 +139,7 @@ export const defaultDeviceConfig: DeviceConfig = {
   showAutoTile: true,
   showNightModeTile: true,
   showDermaSenseTile: true,
+  showWickDryTile: true,
   showNightLightTile: true,
   showMoodLightTile: true,
   showDisplayTile: false,

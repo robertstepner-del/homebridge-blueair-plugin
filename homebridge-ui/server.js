@@ -38,6 +38,7 @@ function loadDist() {
       showAutoTile: true,
       showNightModeTile: true,
       showDermaSenseTile: true,
+      showWickDryTile: true,
       showNightLightTile: true,
       showMoodLightTile: true,
       showDisplayTile: false,

@@ -56,6 +56,7 @@ sudo npm install -g homebridge-blueair-plugin
 - Target humidity (30-80%), which also turns Auto on
 - Water level monitoring
 - Auto, Night Mode and Night Light as their own tiles, named after the device ("Auto Humidifier"). In Auto the device picks the fan speed
+- Wick Dry as its own on/off tile. It is also on while the device dries the wick by itself
 - Display brightness as its own tile (off by default)
 - Water tank sensor (off by default). HomeKit has no sensor for water, so it is a contact sensor: open is empty, closed is filled
 
@@ -63,7 +64,7 @@ sudo npm install -g homebridge-blueair-plugin
 - The purifier and the humidifier are two tiles, with the fan slider on the purifier and the target humidity on the humidifier ("Humidifier Bedroom")
 - Auto is in the menu of the purifier, and is shared by both
 - Night Mode, DermaSense and Mood Light as their own tiles. The 2-in-1 Pro only has Auto, Night Mode and DermaSense while it humidifies, so they turn the humidifier on
-- Water tank sensor, as for humidifiers (off by default)
+- Wick Dry and the water tank sensor, as for humidifiers
 
 The tiles are separate accessories, so the Home app may put new ones in the default room. Move them to the room of the device once.
 
@@ -97,6 +98,7 @@ Devices send their readings every few seconds, and a change made at the device o
 | **Show Auto Tile** | Show the Auto on/off tile (humidifiers, default: on) |
 | **Show Night Mode Tile** | Show the Night Mode on/off tile (humidifiers and 2-in-1s, default: on) |
 | **Show DermaSense Tile** | Show the DermaSense on/off tile (2-in-1s, default: on) |
+| **Show Wick Dry Tile** | Show the wick drying on/off tile (humidifiers and 2-in-1s, default: on) |
 | **Show Night Light Tile** | Show the Night Light tile (humidifiers, default: on) |
 | **Show Mood Light Tile** | Show the Mood Light tile (2-in-1s, default: on) |
 | **Show Display Tile** | Show display brightness as a light tile (humidifiers, default: off) |
