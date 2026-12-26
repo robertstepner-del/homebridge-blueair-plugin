@@ -1,5 +1,4 @@
-import { validHumidity } from "./api/HumidityFeed";
-import { FullBlueAirDeviceState } from "./api/BlueAirAwsApi";
+import { FullBlueAirDeviceState, validHumidity } from "./api/BlueAirAwsApi";
 import {
   CharacteristicValue,
   PlatformAccessory,
@@ -113,6 +112,7 @@ export class BlueAirAccessory {
     // Initialize debouncers
     this.fanSpeedDebouncer = new Debouncer(DEBOUNCE_DELAY_MS, (value) => {
       const run = ++this.fanSpeedRun;
+      this.requestedSpeed = value;
       this.fanSpeedChange = this.fanSpeedChange.then(() =>
         this.executeFanSpeedChange(value, run),
       );
@@ -1432,8 +1432,9 @@ export class BlueAirAccessory {
 
   getRotationSpeed(): CharacteristicValue {
     const { state } = this.device;
-    if (this.requestedSpeed !== undefined) {
-      return this.requestedSpeed;
+    const requested = this.fanSpeedDebouncer.pending ?? this.requestedSpeed;
+    if (requested !== undefined) {
+      return requested;
     }
     if (state.standby !== false) {
       return 0;
@@ -1466,7 +1467,6 @@ export class BlueAirAccessory {
     if (run !== this.fanSpeedRun) {
       return;
     }
-    this.requestedSpeed = hkSpeed;
     const step = Math.round(hkSpeed / this.fanStep);
     const isNightMode = step === 1 && this.hasNightStep;
     const speed = this.getFanSpeeds()[step - 1];
@@ -1509,7 +1509,9 @@ export class BlueAirAccessory {
         `[${this.device.name}] Failed to set fan speed: ${error}`,
       );
       // Show the state the device still has
-      this.requestedSpeed = undefined;
+      if (run === this.fanSpeedRun) {
+        this.requestedSpeed = undefined;
+      }
       const C = this.platform.Characteristic;
       this.service.updateCharacteristic(C.Active, this.getActive());
       this.fanService?.updateCharacteristic(C.Active, this.getActive());

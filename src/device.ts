@@ -11,11 +11,26 @@ import {
   BlueAirDeviceState,
   BlueAirDeviceStatus,
   FullBlueAirDeviceState,
+  validHumidity,
 } from "./api/BlueAirAwsApi";
 import { Mutex } from "async-mutex";
 import { AQI } from "./constants";
 import { performance } from "node:perf_hooks";
-import { HUMIDITY_TTL } from "./api/HumidityFeed";
+import { LIVE_TTL } from "./api/LiveFeed";
+
+// Right after a change the cloud reports the old value once more, before the
+// device has acted on it
+const WRITE_ECHO_TIME = 10_000;
+// The status can lag behind the live feed
+const STATUS_LAG = 10_000;
+
+/** A change that the live feed can still contradict. */
+type RecentChange = {
+  replaced: Set<unknown>;
+  /** The replaced value that the feed reported last. */
+  held?: number | boolean;
+  timer?: NodeJS.Timeout;
+};
 
 export type BlueAirSensorDataWithAqi = BlueAirDeviceSensorData & {
   aqi?: number;
@@ -67,6 +82,9 @@ export class BlueAirDevice extends EventEmitter {
   private currentChanges: PendingChanges;
   private humidityTimer?: NodeJS.Timeout;
   private humidityDeadline?: number;
+  /** When the live feed last reported each state and reading. */
+  private readonly liveAt = new Map<string, number>();
+  private readonly recentChanges = new Map<string, RecentChange>();
 
   constructor(device: BlueAirDeviceStatus) {
     super();
@@ -86,8 +104,6 @@ export class BlueAirDevice extends EventEmitter {
       state: {},
       sensorData: {},
     };
-
-    this.updateHumidity(device.sensorData.humidity, device.mqttHumidityAt);
   }
 
   get humidity(): number | undefined {
@@ -102,25 +118,100 @@ export class BlueAirDevice extends EventEmitter {
 
   clearLiveHumidity(): void {
     if (this.humidityDeadline !== undefined) {
+      this.liveAt.delete("humidity");
       this.updateHumidity(undefined);
     }
   }
 
-  // The sensor stream is independent of the REST poll and control-write mutex.
-  updateHumidity(value: number | undefined, receivedAt?: number): void {
+  /** Take over readings from the live feed, which is ahead of the status. */
+  applyLiveReadings(readings: BlueAirDeviceSensorData): void {
+    const now = performance.now();
+    const { humidity, ...others } = readings;
+    if (validHumidity(humidity)) {
+      this.liveAt.set("humidity", now);
+      this.updateHumidity(humidity, true);
+    }
+    const changes: Partial<BlueAirSensorDataWithAqi> = {};
+    for (const [k, v] of Object.entries(others)) {
+      this.liveAt.set(k, now);
+      if (this.sensorData[k] !== v) {
+        changes[k] = v;
+      }
+    }
+    this.addAqi(changes);
+    if (Object.keys(changes).length > 0) {
+      this.sensorData = { ...this.sensorData, ...changes };
+      this.emit("stateUpdated", changes);
+    }
+  }
+
+  /**
+   * Take over states from the live feed. The status tells which states a device
+   * has, and with them what kind of device it is, so others are left out.
+   */
+  applyLiveStates(states: Record<string, unknown>): void {
+    const now = performance.now();
+    const changes: Partial<BlueAirDeviceState> = {};
+    for (const [k, v] of Object.entries(states)) {
+      if (
+        (typeof v !== "number" && typeof v !== "boolean") ||
+        typeof v !== typeof this.state[k]
+      ) {
+        continue;
+      }
+      const recent = this.recentChanges.get(k);
+      if (recent) {
+        const isEcho = v !== this.state[k] && recent.replaced.has(v);
+        recent.held = isEcho ? v : undefined;
+        if (isEcho) {
+          continue;
+        }
+      }
+      this.liveAt.set(k, now);
+      // A value still waiting in the queue is older than this one
+      if (this.state[k] !== v || k in this.currentChanges.state) {
+        delete this.currentChanges.state[k];
+        changes[k] = v;
+      }
+    }
+    if (Object.keys(changes).length > 0) {
+      this.state = { ...this.state, ...changes };
+      this.emit("stateUpdated", changes);
+    }
+  }
+
+  private startChange(attribute: string): RecentChange {
+    const recent: RecentChange = this.recentChanges.get(attribute) ?? {
+      replaced: new Set(),
+    };
+    clearTimeout(recent.timer);
+    recent.replaced.add(this.state[attribute]);
+    this.recentChanges.set(attribute, recent);
+    return recent;
+  }
+
+  /** If the feed still has the old value after a while, it is right. */
+  private settleChange(attribute: string, recent: RecentChange): void {
+    recent.timer = setTimeout(() => {
+      this.recentChanges.delete(attribute);
+      if (recent.held !== undefined) {
+        this.applyLiveStates({ [attribute]: recent.held });
+        // It came in before this moment, so the next status goes ahead of it
+        this.liveAt.delete(attribute);
+      }
+    }, WRITE_ECHO_TIME).unref();
+  }
+
+  /** A live value is dropped after a while without a new one. */
+  private updateHumidity(value: number | undefined, isLive = false): void {
     clearTimeout(this.humidityTimer);
     this.humidityDeadline = undefined;
-    if (receivedAt !== undefined) {
-      const remaining = receivedAt + HUMIDITY_TTL - performance.now();
-      if (remaining > 0) {
-        this.humidityDeadline = receivedAt + HUMIDITY_TTL;
-        this.humidityTimer = setTimeout(
-          () => this.clearLiveHumidity(),
-          Math.ceil(remaining),
-        ).unref();
-      } else {
-        value = undefined;
-      }
+    if (isLive) {
+      this.humidityDeadline = performance.now() + LIVE_TTL;
+      this.humidityTimer = setTimeout(
+        () => this.clearLiveHumidity(),
+        LIVE_TTL,
+      ).unref();
     }
     if (this.sensorData.humidity !== value) {
       this.sensorData.humidity = value;
@@ -188,6 +279,7 @@ export class BlueAirDevice extends EventEmitter {
         return true;
       }
 
+      const recent = this.startChange(attribute);
       const success = await new Promise<boolean>((resolve) => {
         this.once("setStateDone", resolve);
         this.emit("setState", {
@@ -197,6 +289,7 @@ export class BlueAirDevice extends EventEmitter {
           value,
         });
       });
+      this.settleChange(attribute, recent);
       if (!success) {
         return false;
       }
@@ -209,37 +302,42 @@ export class BlueAirDevice extends EventEmitter {
     return true;
   }
 
-  public async updateState(newState: BlueAirDeviceStatus) {
+  /** Take over a status, except for what the live feed has a newer value of. */
+  public async updateState(newState: BlueAirDeviceStatus, askedAt: number) {
     const changedState: Partial<BlueAirDeviceState> = {};
     const changedSensorData: Partial<BlueAirSensorDataWithAqi> = {};
     this.hardware = newState.hardware ?? this.hardware;
 
+    const now = performance.now();
+    const liveAt = (key: string) => this.liveAt.get(key) ?? -Infinity;
+
     for (const [k, v] of Object.entries(newState.state)) {
-      if (this.state[k] !== v) {
+      if (this.state[k] !== v && liveAt(k) < askedAt - STATUS_LAG) {
         changedState[k] = v;
       }
     }
     for (const [k, v] of Object.entries(newState.sensorData)) {
+      if (now - liveAt(k) < LIVE_TTL) {
+        continue;
+      }
       if (k === "humidity") {
-        this.updateHumidity(
-          newState.sensorData.humidity,
-          newState.mqttHumidityAt,
-        );
+        this.updateHumidity(newState.sensorData.humidity);
       } else if (this.sensorData[k] !== v) {
         changedSensorData[k] = v;
       }
     }
-    if (["pm2_5", "pm10", "voc"].some((key) => key in changedSensorData)) {
-      // Rate the air on the new readings, not on the ones they replace
-      const aqi = this.calculateAqi({
-        ...this.sensorData,
-        ...changedSensorData,
-      });
+    this.addAqi(changedSensorData);
+    await this.notifyStateUpdate(changedState, changedSensorData);
+  }
+
+  /** Rates the air on the new readings, not on the ones they replace. */
+  private addAqi(changes: Partial<BlueAirSensorDataWithAqi>): void {
+    if (["pm2_5", "pm10", "voc"].some((key) => key in changes)) {
+      const aqi = this.calculateAqi({ ...this.sensorData, ...changes });
       if (aqi !== this.sensorData.aqi) {
-        changedSensorData.aqi = aqi;
+        changes.aqi = aqi;
       }
     }
-    await this.notifyStateUpdate(changedState, changedSensorData);
   }
 
   private calculateAqi(

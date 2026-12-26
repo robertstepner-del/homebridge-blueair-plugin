@@ -6,6 +6,7 @@ const { connect } = require("mqtt");
 const { test } = require("node:test");
 const Api = require("../dist/api/BlueAirAwsApi").default;
 const { Region } = require("../dist/utils");
+const helpers = require("./helpers.cjs");
 
 const login = Object.fromEntries(
   ["Name", "Signature", "Token"].map((part) => [
@@ -38,19 +39,23 @@ function mockClient() {
   });
 }
 
+const stateTopic = (id) => `$aws/things/${id}/shadow/update/documents`;
+
 function setup(t, open) {
   const warnings = [];
   const restored = [];
+  const readings = [];
+  const states = [];
   const logger = {
     debug() {},
     warn: (...args) => warnings.push(args),
     info: (...args) => restored.push(args),
   };
   const api = new Api("", "", Region.US, logger, Region.US, {
-    isNeeded: (_, state) => "HumidityTarget" in state,
-    onSample() {},
+    onReadings: (id, values) => readings.push([id, values]),
+    onStates: (id, values) => states.push([id, values]),
   });
-  const feed = api.humidityFeed;
+  const feed = api.liveFeed;
   t.mock.method(feed, "open", open);
   t.after(() => api.close());
   feed.setAuth(login);
@@ -73,33 +78,62 @@ function setup(t, open) {
     ],
   });
   const poll = () => api.getDeviceStatus("account", ["humidifier", "purifier"]);
-  return { api, feed, poll, sensors, warnings, restored };
+  return { api, feed, poll, sensors, warnings, restored, readings, states };
 }
 
-test("supplies missing humidifier humidity without changing target or REST readings", async (t) => {
+test("readings and states of every device are passed on", async (t) => {
   const client = mockClient();
   const subscribe = t.mock.method(client, "subscribe");
-  const { poll, sensors } = setup(t, () => client);
-  assert.equal((await poll())[0].sensorData.humidity, undefined);
+  let options;
+  const { poll, readings, states } = setup(t, (_, given) => {
+    options = given;
+    return client;
+  });
+  await poll();
   client.emit("connect");
-  assert.deepEqual(subscribe.mock.calls[0].arguments[0], ["d/humidifier/s/5s"]);
-  for (const [id, value, retain] of [
-    ["purifier", 20, false],
-    ["humidifier", 30, true],
-    ["humidifier", 101, false],
-    ["humidifier", 47, false],
+  assert.deepEqual(subscribe.mock.calls[0].arguments[0], [
+    "d/humidifier/s/5s",
+    "d/purifier/s/5s",
+    stateTopic("humidifier"),
+    stateTopic("purifier"),
+  ]);
+  // AWS IoT takes eight topics in one request at most
+  assert.equal(options.subscribeBatchSize, 8);
+
+  const send = (topic, message, retain = false) =>
+    client.emit("message", topic, Buffer.from(message), { retain });
+  send(
+    "d/purifier/s/5s",
+    JSON.stringify([
+      { n: "pm2_5", v: 3 },
+      { n: "t", v: "21.5" },
+      { n: "tVOC", v: null },
+      { n: "pm10", v: "none" },
+      { n: "fsp0", v: 11 },
+      { n: "rssi", v: -24 },
+      null,
+    ]),
+  );
+  send(
+    stateTopic("humidifier"),
+    JSON.stringify({ current: { state: { reported: { standby: true } } } }),
+  );
+  for (const [topic, message, retain] of [
+    ["d/other/s/5s", '[{"n":"h","v":40}]'],
+    ["d/humidifier/s/5s", '[{"n":"h","v":40}]', true],
+    ["d/humidifier/s/5s", "{}"],
+    ["d/humidifier/s/5s", "not json"],
+    [stateTopic("humidifier"), "null"],
+    [stateTopic("humidifier"), "{}"],
+    [stateTopic("humidifier"), '{"current":{"state":{"desired":{"a":1}}}}'],
   ]) {
-    sample(client, id, value, retain);
+    send(topic, message, retain);
   }
-  const [humidifier, purifier] = await poll();
-  assert.equal(humidifier.sensorData.humidity, 47);
-  assert.equal(humidifier.state.HumidityTarget, 55);
-  assert.equal(purifier.sensorData.humidity, undefined);
-  sensors.push({ n: "h", v: 52 });
-  assert.equal((await poll())[0].sensorData.humidity, 52);
+  assert.deepEqual(readings, [["purifier", { pm2_5: 3, temperature: 21.5 }]]);
+  assert.deepEqual(states, [["humidifier", { standby: true }]]);
 });
 
-const warning = ["MQTT humidity feed unavailable. REST polling continues."];
+const warning = ["Live updates are not available. Polling continues."];
 
 test(
   "a rejected WebSocket upgrade warns once and REST still works",
@@ -156,7 +190,7 @@ test("setup and client failures warn once until a reading arrives", async (t) =>
   assert.deepEqual(restored, []);
   client.emit("connect");
   sample(client, "humidifier", 47);
-  assert.deepEqual(restored, [["MQTT humidity feed restored."]]);
+  assert.deepEqual(restored, [["Live updates are back."]]);
   // A drop while the reading is still fresh is not reported.
   client.emit("error", error);
   client.emit("close");
@@ -169,67 +203,43 @@ test("setup and client failures warn once until a reading arrives", async (t) =>
   assert.equal(warnings.length, 2);
 });
 
-test("removing and re-adding one device preserves only the other sample", (t) => {
-  let client;
-  const { feed, warnings } = setup(t, () => {
-    client = mockClient();
-    return client;
+test("a new device joins the feed, and a missing one stays in it", (t) => {
+  const clients = [];
+  const { feed, readings } = setup(t, () => {
+    clients.push(mockClient());
+    return clients.at(-1);
   });
-  feed.watch(["a", "b"]);
-  const old = client;
-  sample(old, "a", 40);
-  sample(old, "b", 50);
   feed.watch(["a"]);
-  assert.equal(feed.read("a"), 40);
-  assert.equal(feed.read("b"), undefined);
-  feed.watch(["a", "b"]);
-  sample(old, "a", 90);
-  sample(old, "b", 91);
-  assert.equal(feed.read("a"), 40);
-  assert.equal(feed.read("b"), undefined);
-  sample(client, "b", 51);
-  assert.equal(feed.read("b"), 51);
+  feed.watch(["a", "b", "not/an+id"]);
+  feed.watch(["b"]);
+  feed.watch([]);
+  assert.equal(clients.length, 2);
+  sample(clients[0], "a", 40); // replaced
+  sample(clients[1], "a", 41);
+  sample(clients[1], "b", 51);
   feed.close();
-  sample(client, "a", 92);
-  assert.equal(feed.read("a"), undefined);
-  assert.equal(feed.read("b"), undefined);
-  assert.deepEqual(warnings, []);
+  sample(clients[1], "a", 92);
+  assert.deepEqual(readings, [
+    ["a", { humidity: 41 }],
+    ["b", { humidity: 51 }],
+  ]);
 });
 
-test("reauthentication keeps the original 120-second sample deadline", (t) => {
-  let now = 0;
-  t.mock.method(performance, "now", () => now);
-  const first = mockClient();
-  const next = mockClient();
-  const clients = [first, next];
-  const { feed, warnings } = setup(t, () => clients.shift());
-  feed.watch(["a"]);
-  sample(first, "a", 45);
-  now = 119_999;
-  feed.setAuth({ ...login, "ba_X-Amz-CustomAuthorizer-Token": "renewed" });
-  feed.watch(["a"]);
-  sample(first, "a", 91);
-  assert.equal(feed.read("a"), 45);
-  now = 120_000;
-  assert.equal(feed.read("a"), undefined);
-  sample(next, "a", 46);
-  assert.equal(feed.read("a"), 46);
-  assert.deepEqual(warnings, []);
-});
-
-test("write-triggered reauthentication resumes humidity before a failed status poll", async (t) => {
-  let now = 0;
-  t.mock.method(performance, "now", () => now);
+test("write-triggered reauthentication resumes the feed before a failed status poll", async (t) => {
+  const readings = [];
   const api = new Api(
     "",
     "",
     Region.US,
     { debug() {}, warn: assert.fail },
     Region.US,
-    { isNeeded: () => true, onSample() {} },
+    {
+      onReadings: (_, values) => readings.push(values.humidity),
+      onStates() {},
+    },
   );
   t.after(() => api.close());
-  const feed = api.humidityFeed;
+  const feed = api.liveFeed;
   const first = mockClient();
   const next = mockClient();
   const end = t.mock.method(first, "end");
@@ -255,7 +265,6 @@ test("write-triggered reauthentication resumes humidity before a failed status p
     return {};
   };
 
-  now = 119_999;
   await api.setDeviceStatus("a", "standby", false);
   assert.equal(end.mock.callCount(), 1);
   assert.equal(open.mock.callCount(), 2);
@@ -264,17 +273,14 @@ test("write-triggered reauthentication resumes humidity before a failed status p
     "renewed",
   );
   next.emit("connect");
-  assert.deepEqual(subscribe.mock.calls[0].arguments[0], ["d/a/s/5s"]);
+  assert.equal(subscribe.mock.callCount(), 1);
   await assert.rejects(
     api.getDeviceStatus("account", ["a"]),
     /status unavailable/,
   );
   sample(first, "a", 91);
-  assert.equal(feed.read("a"), 45);
-  now = 120_000;
-  assert.equal(feed.read("a"), undefined);
   sample(next, "a", 46);
-  assert.equal(feed.read("a"), 46);
+  assert.deepEqual(readings, [45, 46]);
 });
 
 test("SUBACK refusal, missed acknowledgement and recovery are bounded", (t) => {
@@ -290,16 +296,16 @@ test("SUBACK refusal, missed acknowledgement and recovery are bounded", (t) => {
   client.emit("connect");
   callbacks.shift()(new Error("private"));
   t.mock.timers.tick(60_000);
-  callbacks.shift()(null, [{ qos: 128 }]);
+  callbacks.shift()(null, [{ qos: 0 }, { qos: 128 }]);
   assert.deepEqual(warnings, [warning]);
   t.mock.timers.tick(60_000);
-  callbacks.shift()(null, [{ qos: 0 }]);
+  callbacks.shift()(null, [{ qos: 0 }, { qos: 0 }]);
   t.mock.timers.tick(60_000);
   t.mock.timers.tick(10_000);
   // One accepted subscription with no reading does not end the outage.
   assert.deepEqual(warnings, [warning]);
   client.emit("connect");
-  callbacks.shift()(null, [{ qos: 0 }]); // expired attempt
+  callbacks.shift()(null, [{ qos: 0 }, { qos: 0 }]); // expired attempt
   callbacks.shift()(new Error("private"));
   assert.equal(warnings.length, 1);
   sample(client, "a", 43);
@@ -322,27 +328,30 @@ test("a feed that drops after every subscription warns once", (t) => {
   assert.deepEqual(warnings, [warning]);
 });
 
-test("a subscribed feed that sends no humidity is reported", (t) => {
+test("a subscribed feed that stays silent is reported", (t) => {
   let now = 0;
   t.mock.method(performance, "now", () => now);
   t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
   const client = mockClient();
   const { feed, warnings, restored } = setup(t, () => client);
+  const wait = (ms) => {
+    now += ms;
+    t.mock.timers.tick(ms);
+  };
   feed.watch(["a", "b"]);
   client.emit("connect");
-  sample(client, "a", 40); // one of two devices is not enough
-  for (const at of [60_000, 119_999]) {
-    t.mock.timers.tick(at - now);
-    now = at;
-  }
+  wait(60_000);
   assert.deepEqual(warnings, []);
-  now = 120_000;
-  t.mock.timers.tick(60_001);
+  wait(60_000);
   assert.deepEqual(warnings, [warning]);
   sample(client, "a", 41);
-  assert.deepEqual(restored, []);
-  sample(client, "b", 50);
   assert.equal(restored.length, 1);
+  // A device that is unplugged says nothing about the feed
+  for (let i = 0; i < 5; i++) {
+    wait(60_000);
+    sample(client, "a", 41);
+  }
+  assert.deepEqual(warnings, [warning]);
 });
 
 test("repeated refusals ask for a new login at most once an hour", (t) => {
@@ -352,10 +361,9 @@ test("repeated refusals ask for a new login at most once an hour", (t) => {
   const { api, feed } = setup(t, () => client);
   api.last_login = 1;
   let asked = 0;
-  const reset = feed.onAuthStale;
-  feed.onAuthStale = () => {
+  api.login = async () => {
     asked++;
-    reset();
+    throw new Error("offline");
   };
   feed.watch(["a"]);
   client.emit("close");
@@ -363,7 +371,7 @@ test("repeated refusals ask for a new login at most once an hour", (t) => {
   assert.equal(asked, 0);
   client.emit("close");
   assert.equal(asked, 1);
-  assert.equal(api.last_login, 0); // the next API call logs in again
+  assert.equal(api.last_login, 1); // the token works on without a new login
   for (let i = 0; i < 6; i++) client.emit("close");
   assert.equal(asked, 1);
   now = 3_600_000;
@@ -466,7 +474,7 @@ test("Homebridge controls remain usable before, during and after live readings",
   tile.getCharacteristic(C.CurrentRelativeHumidity).updateValue(78);
   platform.configureAccessory(cached);
   const aws = platform.blueAirApi;
-  const feed = aws.humidityFeed;
+  const feed = aws.liveFeed;
   const client = mockClient();
   t.mock.method(feed, "open", () => client);
   feed.setAuth(login);
@@ -573,13 +581,254 @@ test("Homebridge controls remain usable before, during and after live readings",
   assert.deepEqual(writes, [["/a/a/standby", { n: "standby", vb: true }]]);
   sample(client, "a", 49);
   assert.equal(fields[0].value, 49);
+  // The live reading is newer than the one in the status
   sensors.push({ n: "h", v: 53 });
   await platform.getValidDevicesStatus();
-  await new Promise(setImmediate);
-  sample(client, "a", 99);
+  await helpers.flush();
+  await check(49);
+  now += 120_000;
+  t.mock.timers.tick(120_000);
+  await platform.getValidDevicesStatus();
+  await helpers.flush();
   await check(53);
   clearTimeout(platform.polling);
   now += 120_000;
   t.mock.timers.tick(120_000);
-  await check(53); // old MQTT timer cannot erase the REST reading
+  await check(53); // the status readings have no deadline
+});
+
+// The states of a device change between two status requests
+
+const PURIFIER = {
+  standby: false,
+  automode: false,
+  nightmode: false,
+  childlock: false,
+  fanspeed: 11,
+  brightness: 50,
+};
+
+/** Starts the platform with a feed that the test drives. */
+async function startLive(t, states, options) {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const started = await helpers.setup(t, states, options);
+  const { platform } = started;
+  const client = mockClient();
+  const feed = platform.blueAirApi.liveFeed;
+  t.mock.method(feed, "open", () => client);
+  feed.setAuth(login);
+  const send = (topic, message) =>
+    client.emit("message", topic, Buffer.from(JSON.stringify(message)), {});
+  return {
+    ...started,
+    device: platform.devices[0],
+    pass: (ms) => (now += ms),
+    report: (reported) =>
+      send(stateTopic("device"), { current: { state: { reported } } }),
+    read: (readings) =>
+      send(
+        "d/device/s/5s",
+        Object.entries(readings).map(([n, v]) => ({ n, v })),
+      ),
+  };
+}
+
+test("a change at the device reaches HomeKit without a status request", async (t) => {
+  const { accessory, cloud, report } = await startLive(t, PURIFIER);
+  const { Service: S, Characteristic: C } = helpers.hap;
+  const purifier = accessory.getService(S.AirPurifier);
+  const value = (type) => purifier.getCharacteristic(type).value;
+  cloud.calls.length = 0;
+
+  report({ ...PURIFIER, fanspeed: 64, childlock: true });
+  assert.equal(value(C.RotationSpeed), 100);
+  assert.equal(value(C.LockPhysicalControls), 1);
+  report({ automode: true });
+  assert.equal(value(C.TargetAirPurifierState), 1);
+  report({ standby: true });
+  assert.equal(value(C.Active), 0);
+  assert.equal(cloud.calls.length, 0);
+});
+
+test("the feed cannot add states or change their type", async (t) => {
+  const { device, report } = await startLive(t, PURIFIER);
+  report({ autorh: 50, standby: 1, fanspeed: null, automode: "on", mode: {} });
+  assert.deepEqual(device.state, PURIFIER);
+});
+
+test("the old value that follows a change is left out", async (t) => {
+  const { cloud, device, report, pass } = await startLive(t, PURIFIER);
+  const { fetch } = globalThis;
+  t.mock.method(globalThis, "fetch", (url, options) => {
+    report(PURIFIER); // before the cloud has answered
+    return fetch(url, options);
+  });
+  assert.equal(await device.setState("childlock", true), true);
+  report({ ...PURIFIER, brightness: 20 });
+  assert.equal(device.state.childlock, true);
+  assert.equal(device.state.brightness, 20);
+  assert.deepEqual(cloud.writes(), [["childlock", true]]);
+
+  // The new value follows, so the old one after that is a change of its own
+  report({ childlock: true });
+  await helpers.advance(t, 10_000);
+  assert.equal(device.state.childlock, true);
+  report({ childlock: false });
+  assert.equal(device.state.childlock, false);
+});
+
+test("a change that the device undoes shows after a while", async (t) => {
+  const { device, report, poll } = await startLive(t, PURIFIER);
+  await device.setState("childlock", true);
+  report({ childlock: true });
+  report({ childlock: false });
+  assert.equal(device.state.childlock, true);
+  await helpers.advance(t, 10_000);
+  assert.equal(device.state.childlock, false);
+  await poll({ states: { childlock: true } });
+  assert.equal(device.state.childlock, true);
+});
+
+test("a value that is new to the plugin shows right after a change", async (t) => {
+  const { device, report } = await startLive(t, PURIFIER);
+  await device.setState("fanspeed", 64);
+  await device.setState("automode", true);
+  report({ automode: true, fanspeed: 37 });
+  assert.equal(device.state.fanspeed, 37);
+});
+
+test("a change without an answer shows once the feed confirms it", async (t) => {
+  const { device, report } = await startLive(t, PURIFIER);
+  t.mock.method(globalThis, "fetch", async () => {
+    report(PURIFIER);
+    report({ ...PURIFIER, fanspeed: 64 });
+    throw new DOMException("", "TimeoutError");
+  });
+  assert.equal(await device.setState("fanspeed", 64), false);
+  assert.equal(device.state.fanspeed, 64);
+  await helpers.advance(t, 10_000);
+  assert.equal(device.state.fanspeed, 64);
+});
+
+test("a live value replaces an older one that waits behind a change", async (t) => {
+  const { device, report } = await startLive(t, PURIFIER);
+  const { fetch } = globalThis;
+  let answer;
+  t.mock.method(globalThis, "fetch", (url, options) =>
+    url.endsWith("/standby")
+      ? new Promise((resolve) => (answer = () => resolve(fetch(url, options))))
+      : fetch(url, options),
+  );
+  const first = device.setState("brightness", 80);
+  const second = device.setState("standby", true);
+  await helpers.flush();
+  report({ brightness: 20 });
+  answer();
+  await Promise.all([first, second]);
+  assert.equal(device.state.brightness, 20);
+});
+
+test("the fan slider stays where it is moved to", async (t) => {
+  const { accessory, report } = await startLive(t, PURIFIER);
+  const { Service: S, Characteristic: C } = helpers.hap;
+  const purifier = accessory.getService(S.AirPurifier);
+  const speed = purifier.getCharacteristic(C.RotationSpeed);
+  const shown = [];
+  speed.on("change", ({ newValue }) => shown.push(newValue));
+  await speed.handleSetRequest(100);
+  report({ fanspeed: 37 });
+  await helpers.advance(t, 2000, 100);
+  assert.deepEqual([...new Set(shown)], [100]);
+
+  // A second move while the first one is on its way
+  const { fetch } = globalThis;
+  let answer;
+  t.mock.method(globalThis, "fetch", (url, options) =>
+    new Promise((resolve) => (answer = resolve)).then(() =>
+      fetch(url, options),
+    ),
+  );
+  await speed.handleSetRequest(50);
+  await helpers.advance(t, 600, 100);
+  await speed.handleSetRequest(75);
+  await helpers.advance(t, 600, 100);
+  shown.length = 0;
+  report({ fanspeed: 91 });
+  globalThis.fetch.mock.restore();
+  answer();
+  await helpers.advance(t, 1000, 100);
+  assert.ok(shown.every((percent) => percent === 75));
+  assert.equal(await helpers.get(purifier, C.RotationSpeed), 75);
+});
+
+test("a status asked for before a live change does not undo it", async (t) => {
+  const { device, report, poll, pass } = await startLive(t, PURIFIER);
+  const { fetch } = globalThis;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const response = await fetch(url, options);
+    pass(500);
+    report({ childlock: true });
+    pass(500);
+    return response;
+  });
+  await poll({ states: { brightness: 30 } });
+  assert.equal(device.state.childlock, true);
+  assert.equal(device.state.brightness, 30);
+
+  // The status can still be behind
+  globalThis.fetch.mock.restore();
+  await poll();
+  assert.equal(device.state.childlock, true);
+  pass(10_000);
+  await poll();
+  assert.equal(device.state.childlock, false);
+});
+
+test("live readings go ahead of the status until they stop", async (t) => {
+  const { accessory, read, poll, pass } = await startLive(t, PURIFIER, {
+    sensors: { pm2_5: 4, t: 20 },
+  });
+  const { Service: S, Characteristic: C } = helpers.hap;
+  const air = accessory.getService(S.AirQualitySensor);
+  const temperature = accessory.getService(S.TemperatureSensor);
+  const values = () => [
+    air.getCharacteristic(C.PM2_5Density).value,
+    air.getCharacteristic(C.AirQuality).value,
+    temperature.getCharacteristic(C.CurrentTemperature).value,
+  ];
+  read({ pm2_5: 60, t: 22.5 });
+  assert.deepEqual(values(), [60, 4, 22.5]);
+  await poll({ sensors: { pm2_5: 5 } });
+  assert.deepEqual(values(), [60, 4, 22.5]);
+  pass(120_000);
+  await poll();
+  assert.deepEqual(values(), [5, 1, 20]);
+});
+
+test("a sensor that only the feed reports gets its tile", async (t) => {
+  const { accessory, read } = await startLive(t, PURIFIER);
+  const { Service: S, Characteristic: C } = helpers.hap;
+  assert.equal(accessory.getService(S.AirQualitySensor), undefined);
+  read({ pm2_5: 3, h: 44 });
+  const air = accessory.getService(S.AirQualitySensor);
+  assert.equal(await helpers.get(air, C.PM2_5Density), 3);
+  const humidity = accessory.getService(S.HumiditySensor);
+  assert.equal(await helpers.get(humidity, C.CurrentRelativeHumidity), 44);
+});
+
+test("a device that the status leaves out shows its humidity as old", async (t) => {
+  const { accessory, cloud, read, poll } = await startLive(t, PURIFIER, {
+    sensors: { h: 40 },
+  });
+  const { Service: S, Characteristic: C } = helpers.hap;
+  const tile = accessory.getService(S.HumiditySensor);
+  read({ h: 44 });
+  cloud.deviceInfo = [];
+  await poll();
+  assert.equal(await helpers.get(tile, C.StatusActive), false);
+  cloud.deviceInfo = undefined;
+  await poll();
+  assert.equal(await helpers.get(tile, C.StatusActive), true);
+  assert.equal(await helpers.get(tile, C.CurrentRelativeHumidity), 40);
 });

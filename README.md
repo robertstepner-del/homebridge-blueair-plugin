@@ -77,6 +77,9 @@ The plugin supports the following sensors when available on your device:
 | VOC | Volatile organic compounds |
 | Air Quality Index | Calculated from PM2.5, PM10 and VOC |
 
+### Live Updates
+Devices send their readings every few seconds, and a change made at the device or in the Blueair app shows in the Home app right away. Without that connection the plugin keeps polling.
+
 ### Filter Maintenance
 - Filter life level monitoring
 - Filter change indicator with configurable threshold
@@ -87,7 +90,7 @@ The plugin supports the following sensors when available on your device:
 |--------|-------------|
 | **Region** | BlueAir server region (Default/EU, Australia, China, USA) |
 | **Device Region** | Region that holds your devices, if it differs from your login region. Try Default/EU if login works but Home app changes do not reach the device |
-| **Polling Interval** | API polling interval in seconds (default: 120) |
+| **Polling Interval** | API polling interval in seconds (default: 120). Changes and readings arrive within seconds by themselves, so there is no need to lower it |
 | **Verbose Logging** | Enable detailed logging for troubleshooting |
 | **LED Service** | Show LED brightness as a lightbulb tile (not for humidifiers) |
 | **Show Auto Tile** | Show the Auto on/off tile (humidifiers, default: on) |

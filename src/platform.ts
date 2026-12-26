@@ -16,9 +16,9 @@ import {
   Region,
   defaultConfig,
   defaultDeviceConfig,
-  detectCapabilities,
 } from "./utils";
 import { defaultsDeep } from "lodash";
+import { performance } from "node:perf_hooks";
 import BlueAirAwsApi, {
   BlueAirDeviceState,
   BlueAirDeviceStatus,
@@ -100,9 +100,10 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
         log,
         this.platformConfig.cloudRegion || this.platformConfig.region,
         {
-          isNeeded: this.needsHumidityFeed.bind(this),
-          onSample: (id, { value, at }) =>
-            this.devices.find((d) => d.id === id)?.updateHumidity(value, at),
+          onReadings: (id, readings) =>
+            this.findDevice(id)?.applyLiveReadings(readings),
+          onStates: (id, states) =>
+            this.findDevice(id)?.applyLiveStates(states),
         },
       );
     }
@@ -184,6 +185,10 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       return String(cloudRegion);
     }
     return undefined;
+  }
+
+  private findDevice(id: string): BlueAirDevice | undefined {
+    return this.devices.find((device) => device.id === id);
   }
 
   private get entries(): BlueAirPlatform[] {
@@ -295,6 +300,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
   async getValidDevicesStatus() {
     this.log.debug("Updating devices states...");
     const { writes } = this;
+    const askedAt = performance.now();
     try {
       const devices = await this.blueAirApi.getDeviceStatus(
         this.platformConfig.accountUuid,
@@ -307,7 +313,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
         this.schedule(this.getValidDevicesStatus, this.getDelayAfterWrite());
         return;
       }
-      this.applyDeviceStatus(devices);
+      this.applyDeviceStatus(devices, askedAt);
       this.log.debug("Devices states updated!");
       this.lastPoll = Date.now();
     } catch (error) {
@@ -328,6 +334,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
 
   async getInitialDeviceStates() {
     this.log.info("Getting initial device states...");
+    const askedAt = performance.now();
     try {
       const devices = await this.blueAirApi.getDeviceStatus(
         this.platformConfig.accountUuid,
@@ -335,7 +342,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       );
 
       this.log.info(`Found ${devices.length} device(s) in API response`);
-      this.applyDeviceStatus(devices);
+      this.applyDeviceStatus(devices, askedAt);
 
       const configured = this.platformConfig.devices.length;
       if (this.devices.length === configured) {
@@ -364,7 +371,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
    * Pass each status on to its device. A configured device that shows up for
    * the first time gets its accessory here.
    */
-  private applyDeviceStatus(statuses: BlueAirDeviceStatus[]) {
+  private applyDeviceStatus(statuses: BlueAirDeviceStatus[], askedAt: number) {
     const reported = new Set<string>();
     for (const status of statuses) {
       const deviceConfig = this.platformConfig.devices.find(
@@ -375,11 +382,11 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       }
       const name = status.name || deviceConfig.name || status.id;
 
-      const blueAirDevice = this.devices.find((d) => d.id === status.id);
+      const blueAirDevice = this.findDevice(status.id);
       if (blueAirDevice) {
         reported.add(status.id);
         this.log.debug(`[${name}] Updating device state...`);
-        blueAirDevice.updateState(status).catch((error) => {
+        blueAirDevice.updateState(status, askedAt).catch((error) => {
           this.log.error(`[${name}] Failed to update device state:`, error);
         });
       } else if (Object.keys(status.state).length > 0) {
@@ -397,7 +404,7 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       } else if (!this.missingDevices.has(id)) {
         this.missingDevices.add(id);
         this.log.warn(`[${name}] Device not found in AWS API response!`);
-        this.devices.find((d) => d.id === id)?.clearLiveHumidity();
+        this.findDevice(id)?.clearLiveHumidity();
       }
     }
   }
@@ -527,15 +534,6 @@ export class BlueAirPlatform implements DynamicPlatformPlugin {
       this.overduePoll = now + shortest;
     }
     return this.overduePoll - now;
-  }
-
-  private needsHumidityFeed(id: string, state: BlueAirDeviceState): boolean {
-    const deviceConfig = this.platformConfig.devices.find((d) => d.id === id);
-    return (
-      detectCapabilities(state, {}).hasHumidityTarget ||
-      (deviceConfig !== undefined &&
-        this.isHumidifierDevice(deviceConfig, state))
-    );
   }
 
   private isHumidifierDevice(

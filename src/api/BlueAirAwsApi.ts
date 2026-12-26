@@ -21,7 +21,7 @@ import {
   isRateLimitStatus,
 } from "./RateLimit";
 import { Mutex } from "async-mutex";
-import { HumidityFeed, HumiditySample, validHumidity } from "./HumidityFeed";
+import { LiveFeed } from "./LiveFeed";
 
 export type BlueAirDeviceDiscovery = {
   mac: string;
@@ -82,7 +82,12 @@ export type BlueAirDeviceStatus = {
   hardware?: string;
   state: BlueAirDeviceState;
   sensorData: BlueAirDeviceSensorData;
-  mqttHumidityAt?: number;
+};
+
+/** Gets what a device sends between two status requests. */
+export type LiveListener = {
+  onReadings: (id: string, readings: BlueAirDeviceSensorData) => void;
+  onStates: (id: string, states: Record<string, unknown>) => void;
 };
 
 type BlueAirSetStateBody = {
@@ -126,6 +131,9 @@ class RefusedError extends Error {}
 /** The cloud did not accept the access token. */
 class UnauthorizedError extends RefusedError {}
 
+export const validHumidity = (value: unknown): value is number =>
+  typeof value === "number" && value >= 0 && value <= 100;
+
 type DeviceInfo = BlueAirDeviceStatusResponse["deviceInfo"][number];
 
 /** The known sensors by our names. The cloud sends some values as text. */
@@ -136,7 +144,9 @@ const toReadings = (
     sensors
       .filter(
         ([name, value]) =>
-          name in BlueAirDeviceSensorDataMap && (value ?? "") !== "",
+          name in BlueAirDeviceSensorDataMap &&
+          (value ?? "") !== "" &&
+          Number.isFinite(Number(value)),
       )
       .map(([name, value]) => [
         BlueAirDeviceSensorDataMap[name],
@@ -177,7 +187,7 @@ export default class BlueAirAwsApi {
   private idToken: string;
   private userId: string;
   private blueAirApiUrl: string;
-  private readonly humidityFeed?: HumidityFeed;
+  private readonly liveFeed?: LiveFeed;
   private readonly telemetry = new Map<
     string,
     {
@@ -194,18 +204,24 @@ export default class BlueAirAwsApi {
     region: Region,
     private readonly logger: Logger,
     cloudRegion: Region = region,
-    private readonly humidity?: {
-      isNeeded: (id: string, state: BlueAirDeviceState) => boolean;
-      onSample: (id: string, sample: HumiditySample) => void;
-    },
+    listener?: LiveListener,
   ) {
     const config = getAwsConfig(cloudRegion);
-    if (humidity) {
-      this.humidityFeed = new HumidityFeed(config.awsRegion, logger);
-      this.humidityFeed.onSample = humidity.onSample;
-      // The next API call logs in again and hands the feed new credentials.
-      this.humidityFeed.onAuthStale = () => {
-        this.last_login = 0;
+    if (listener) {
+      this.liveFeed = new LiveFeed(config.awsRegion, logger);
+      this.liveFeed.onStates = listener.onStates;
+      this.liveFeed.onSensors = (id, sensors) =>
+        listener.onReadings(
+          id,
+          // The states hold the fan speed
+          toReadings(sensors.filter(([name]) => name !== "fsp0")),
+        );
+      // A new login hands the feed new credentials. If it fails, the token of
+      // the last one works on.
+      this.liveFeed.onAuthStale = () => {
+        this.login().catch((error) =>
+          this.logger.debug(`No new login for live updates: ${error}`),
+        );
       };
     }
     this.blueAirApiUrl = `https://${config.restApiId}.execute-api.${config.awsRegion}.${config.awsDomain}/prod/c`;
@@ -328,7 +344,7 @@ export default class BlueAirAwsApi {
   }
 
   close(): void {
-    this.humidityFeed?.close();
+    this.liveFeed?.close();
   }
 
   async checkTokenExpiration(): Promise<void> {
@@ -418,12 +434,7 @@ export default class BlueAirAwsApi {
       },
     );
 
-    const needsHumidity = deviceStatuses.filter(
-      ({ id, state, sensorData }) =>
-        !validHumidity(sensorData.humidity) &&
-        this.humidity?.isNeeded(id, state),
-    );
-    this.humidityFeed?.watch(needsHumidity.map(({ id }) => id));
+    this.liveFeed?.watch(deviceStatuses.map(({ id }) => id));
     for (const [i, device] of data.deviceInfo.entries()) {
       const readings = await this.getTelemetry(device, accountUuid);
       const status = deviceStatuses[i];
@@ -433,12 +444,6 @@ export default class BlueAirAwsApi {
         ...readings,
         ...status.sensorData,
       };
-    }
-    for (const device of needsHumidity) {
-      // The telemetry is up to five minutes old, the feed five seconds
-      const sample = this.humidityFeed?.readSample(device.id);
-      device.sensorData.humidity = sample?.value ?? device.sensorData.humidity;
-      device.mqttHumidityAt = sample?.at;
     }
     return deviceStatuses;
   }
@@ -544,7 +549,7 @@ export default class BlueAirAwsApi {
         : new Error("AWS access token missing from login response");
     }
 
-    this.humidityFeed?.setAuth(response);
+    this.liveFeed?.setAuth(response);
     this.logger.debug("AWS access token received");
     return {
       accessToken: response.access_token,

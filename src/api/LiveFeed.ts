@@ -2,7 +2,7 @@ import type { Logger } from "homebridge";
 import { ClientSubscribeCallback, connect, MqttClient } from "mqtt";
 import { performance } from "node:perf_hooks";
 
-// Broker endpoints and sensor topic: github.com/dahlb/blueair_api/blob/main/docs/mqtt.md
+// Broker endpoints and topics: github.com/dahlb/blueair_api/blob/main/docs/mqtt.md
 const brokers: Partial<Record<string, string>> = {
   "us-east-2": "a3tpdpjvxk6yog-ats.iot.us-east-2.amazonaws.com",
   "eu-west-1": "a3tpdpjvxk6yog-ats.iot.eu-west-1.amazonaws.com",
@@ -11,25 +11,37 @@ const brokers: Partial<Record<string, string>> = {
 const authKeys = ["Name", "Signature", "Token"].map(
   (suffix) => `X-Amz-CustomAuthorizer-${suffix}`,
 );
+// AWS IoT refuses a request with more topics than this
+const MAX_TOPICS_PER_REQUEST = 8;
 
-export const validHumidity = (value: unknown): value is number =>
-  typeof value === "number" && value >= 0 && value <= 100;
+const sensorTopic = (id: string) => `d/${id}/s/5s`;
+const stateTopic = (id: string) => `$aws/things/${id}/shadow/update/documents`;
 
-export type HumiditySample = { value: number; at: number };
-export const HUMIDITY_TTL = 120_000;
+/** A reading counts as current for this long. Devices send every 5 seconds. */
+export const LIVE_TTL = 120_000;
 
-export class HumidityFeed {
-  onSample?: (id: string, sample: HumiditySample) => void;
+type ShadowDocument = { current: { state?: { reported?: unknown } } };
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/**
+ * What the devices send by themselves over MQTT: their readings every five
+ * seconds, and their states when one changes.
+ */
+export class LiveFeed {
+  onSensors?: (id: string, sensors: [name: string, value: unknown][]) => void;
+  onStates?: (id: string, states: Record<string, unknown>) => void;
   // Asks the owner to log in again when the broker keeps refusing the feed.
   onAuthStale?: () => void;
   private failedCloses = 0;
   private lastAuthRequest = -Infinity;
+  private lastMessage = -Infinity;
   private subackTimer?: NodeJS.Timeout;
   private client?: MqttClient;
   private timer?: NodeJS.Timeout;
   private headers?: Record<string, string>;
-  private subscriptions: string[] = [];
-  private samples = new Map<string, HumiditySample>();
+  private readonly ids = new Set<string>();
   private closed = false;
   private warned = false;
 
@@ -58,39 +70,34 @@ export class HumidityFeed {
     this.connectIfNeeded();
   }
 
+  /** Adds devices. One that a status leaves out for a while is kept. */
   watch(ids: string[]): void {
-    const topics = ids
-      .filter((id) => /^[\w-]+$/.test(id))
-      .map((id) => `d/${id}/s/5s`)
-      .sort();
-    if (topics.join() !== this.subscriptions.join()) {
+    const added = ids.filter((id) => /^[\w-]+$/.test(id) && !this.ids.has(id));
+    if (added.length > 0) {
       this.disconnect();
-      for (const topic of this.samples.keys()) {
-        if (!topics.includes(topic)) {
-          this.samples.delete(topic);
-        }
-      }
-      this.subscriptions = topics;
+      added.forEach((id) => this.ids.add(id));
     }
     this.connectIfNeeded();
   }
 
   private connectIfNeeded(): void {
-    const topics = this.subscriptions;
+    const ids = [...this.ids];
     const broker = brokers[this.region];
-    if (this.closed || this.client || !topics.length) {
+    if (this.closed || this.client || !ids.length) {
       return;
     }
     if (!broker || !this.headers) {
       this.warnUnavailable();
       return;
     }
+    const topics = [...ids.map(sensorTopic), ...ids.map(stateTopic)];
     try {
       const client = this.open(`wss://${broker}/mqtt`, {
         connectTimeout: 10_000,
         reconnectPeriod: 30_000,
         reconnectOnConnackError: true,
         resubscribe: false,
+        subscribeBatchSize: MAX_TOPICS_PER_REQUEST,
         wsOptions: {
           headers: this.headers,
           rejectUnauthorized: true,
@@ -115,21 +122,15 @@ export class HumidityFeed {
             return;
           }
           this.clearSubscriptionTimeout();
+          // Subscribed is not the same as working: wait for a message.
+          subscribedAt ??= performance.now();
           if (
             error ||
             grants?.length !== topics.length ||
-            grants.some(({ qos }) => qos >= 128)
+            grants.some(({ qos }) => qos >= 128) ||
+            performance.now() - subscribedAt >= LIVE_TTL
           ) {
             this.warnUnavailable();
-          } else {
-            // Subscribed is not the same as working: wait for a sample.
-            subscribedAt ??= performance.now();
-            if (
-              performance.now() - subscribedAt >= HUMIDITY_TTL &&
-              this.missingSample(topics)
-            ) {
-              this.warnUnavailable();
-            }
           }
         };
         try {
@@ -141,9 +142,8 @@ export class HumidityFeed {
       };
       client.on("connect", subscribe);
       // MQTT.js can close without emitting an error on a rejected WebSocket upgrade.
-      // A short drop is not an outage while the last readings are still fresh.
       client.on("error", () => {
-        if (this.client === client && this.missingSample(topics)) {
+        if (this.client === client) {
           this.warnUnavailable();
         }
       });
@@ -153,9 +153,7 @@ export class HumidityFeed {
         }
         this.clearSubscriptionTimeout();
         subscribedAt = undefined;
-        if (this.missingSample(topics)) {
-          this.warnUnavailable();
-        }
+        this.warnUnavailable();
         // Retries reuse the same headers, so repeated failures need a new login.
         if (
           ++this.failedCloses >= 3 &&
@@ -176,62 +174,55 @@ export class HumidityFeed {
         ) {
           return;
         }
-        let sensors: unknown;
+        let message: unknown;
         try {
-          sensors = JSON.parse(payload.toString());
+          message = JSON.parse(payload.toString());
         } catch {
           return;
         }
-        const reading =
-          Array.isArray(sensors) &&
-          sensors.find((s) => s?.n === "h" && validHumidity(s.v));
-        if (reading) {
-          const sample = { value: reading.v, at: performance.now() };
-          this.samples.set(topic, sample);
-          this.failedCloses = 0;
-          if (this.warned && !this.missingSample(topics)) {
-            this.warned = false;
-            this.logger.info?.("MQTT humidity feed restored.");
-          }
-          this.onSample?.(topic.split("/")[1], sample);
+        this.lastMessage = performance.now();
+        this.failedCloses = 0;
+        if (this.warned) {
+          this.warned = false;
+          this.logger.info?.("Live updates are back.");
         }
+        this.pass(topic, message);
       });
     } catch {
       this.warnUnavailable();
     }
   }
 
-  read(id: string): number | undefined {
-    return this.readSample(id)?.value;
-  }
-
-  readSample(id: string): HumiditySample | undefined {
-    const sample = this.samples.get(`d/${id}/s/5s`);
-    return sample && performance.now() - sample.at < HUMIDITY_TTL
-      ? sample
-      : undefined;
+  private pass(topic: string, message: unknown): void {
+    const [root, first, second] = topic.split("/");
+    if (root === "d") {
+      if (Array.isArray(message)) {
+        const sensors = message.filter(isObject);
+        this.onSensors?.(
+          first,
+          sensors.map(({ n, v }) => [String(n), v]),
+        );
+      }
+      return;
+    }
+    const { current } = (message ?? {}) as Partial<ShadowDocument>;
+    const states = current?.state?.reported;
+    if (isObject(states)) {
+      this.onStates?.(second, states);
+    }
   }
 
   close(): void {
     this.closed = true;
     this.headers = undefined;
     this.disconnect();
-    this.samples.clear();
   }
 
-  private missingSample(topics: string[]): boolean {
-    return topics.some((topic) => {
-      const sample = this.samples.get(topic);
-      return !sample || performance.now() - sample.at >= HUMIDITY_TTL;
-    });
-  }
-
+  /** Warns once, and not for a short drop. */
   private warnUnavailable(): void {
-    if (!this.warned) {
+    if (!this.warned && performance.now() - this.lastMessage >= LIVE_TTL) {
       this.warned = true;
-      this.logger.warn(
-        "MQTT humidity feed unavailable. REST polling continues.",
-      );
+      this.logger.warn("Live updates are not available. Polling continues.");
     }
   }
 
